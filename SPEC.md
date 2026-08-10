@@ -69,8 +69,8 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 | T10 | x | frontend: `Login.jsx`, store auth+localStorage, axios interceptor, route guard, logout en Layout | V9 |
 | T11 | x | `nginx.conf`: X-Frame-Options, nosniff, Referrer-Policy, `/api` no-store | V9 |
 | T12 | x | `minecraft-server/entrypoint.sh`: server.properties siempre regenerado + vars (view-distance, pvp, white-list, motd) | V12 |
-| T13 | ~ | `minecraft-server/Dockerfile`: `ARG JAVA_XMS=2G`/`JAVA_XMX=4G`, fix `ENV JAVA_XMX=$JAVA_XMS`→`$JAVA_XMX` | V13 |
-| T14 | . | `database.py`: UUID Mojang real (`api.mojang.com`) con fallback uuid4 | V14 |
+| T13 | x | `minecraft-server/Dockerfile`: `ARG JAVA_XMS=2G`/`JAVA_XMX=4G`, fix `ENV JAVA_XMX=$JAVA_XMS`→`$JAVA_XMX` | V13 |
+| T14 | ~ | `database.py`: UUID Mojang real (`api.mojang.com`) con fallback uuid4 | V14 |
 | T15 | . | `database.py`: playtime delta online→offline | V15 |
 | T16 | . | `app.py`: `/api/logs` sin fallback DB; `/api/server/restart` = stop+wait+start | V16,V17 |
 | T17 | . | compose: bind `./backups:/backups`; `backup.sh` + `backup_handler.py` incluyen `.db` | V6 |
