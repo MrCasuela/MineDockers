@@ -52,6 +52,32 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 - V17 — restart = RCON stop → wait → `start_container()`; server vuelve solo.
 - V18 — placeholders secrets (`changeme`, `tu_contraseña_*`) → log warning al arranque.
 - V19 — CORS restringido a `PANEL_ALLOWED_ORIGINS` o same-origin (proxied nginx).
+- V20 — whitelist sync DB↔RCON: add/remove ejecuta RCON + escribe DB; UUID real Mojang.
+- V21 — migraciones: `schema_migrations` + `PRAGMA user_version`; schema evoluciona por migrations, no solo `CREATE IF NOT EXISTS`.
+- V22 — auditoría: acciones admin (op/deop/kick/ban/unban/command/start/stop/restart/backups) registradas en `server_logs` (`log_type='audit'`); `GET /api/audit`.
+- V23 — cambio password persiste en DB (`settings`, pbkdf2); env = bootstrap fallback; tokens vigentes no se invalidan (stateless, documentado).
+- V24 — alertas: webhook (ntfy-style) en transición down→recover cuando `ALERT_WEBHOOK_URL` set; vacío = off, sin críticas.
+- V25 — RCON NO publicado al host: solo red interna compose (`MC_HOST=minecraft`).
+- V26 — clamps inputs: `delay` restart int 5–60; `limit` logs 1–1000; `Retry-After` header en 429.
+
+## §T v2.2 — endurecimiento fino + features
+
+| id | status | task | cites |
+|----|--------|------|-------|
+| T20 | . | compose: quitar `25575:25575` (RCON solo red interna) | V25 |
+| T21 | . | `app.py`: clamp `delay` restart 5–60 int; clamp `limit` logs 1–1000 (también download); `Retry-After` en 429 | V26 |
+| T22 | . | auditoría: `db.log_audit()` + calls op/deop/kick/ban/unban/command/start/stop/restart/backups + `GET /api/audit` | V22 |
+| T23 | . | migraciones: `schema_migrations` + `user_version` + runner en `_init_db`; `001_baseline` no-op | V21 |
+| T24 | . | backup consistente: RCON `save-all flush` → `save-off` → tar → `save-on` (skip si RCON down); `create_backup(name, rcon=None)` | V6 |
+| T25 | . | whitelist: `GET/POST /api/whitelist`, `DELETE /api/whitelist/<uuid>`; RCON whitelist + sync DB; UI sección frontend | V20 |
+| T26 | . | compose: healthchecks web-panel (`curl /health`) + frontend (`wget /`) + `start_period` | - |
+| T27 | . | commit `package-lock.json` (builds reproducibles) | - |
+| T28 | . | `scripts/tests/`: tests sqlite/auth/migraciones al repo (desde /tmp); skip si falta flask | V3,V10 |
+| T29 | . | README: cron backup sample (`0 3 * * *`); drop `FLASK_ENV` (deprecado) de compose/.env.example | - |
+| T30 | . | password: tabla `settings` + `POST /api/settings/password` (current+new, pbkdf2); env bootstrap; UI form Layout | V23 |
+| T31 | . | alertas: `utils/alerting.py` thread poll estado; webhook en down/recover; env `ALERT_WEBHOOK_URL`,`ALERT_INTERVAL` | V24 |
+| T32 | . | README: HTTPS docs-only (Caddyfile sample + CA local + `PANEL_ALLOWED_ORIGINS`) | - |
+| T33 | . | verify final: `compose config -q` + tests + `npm run build` | V1,V9 |
 
 ## §T
 
