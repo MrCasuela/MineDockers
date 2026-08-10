@@ -19,6 +19,7 @@ from utils.server_stats import ServerStats
 from utils.backup_handler import BackupHandler
 from utils.docker_client import DockerClient
 from utils.auth import AuthManager, is_placeholder
+from utils.alerting import AlertManager
 
 # Configuración
 load_dotenv()
@@ -59,6 +60,15 @@ docker_client = DockerClient()
 
 # Password persistido en DB (V23): override de env; env queda como bootstrap
 auth.load_stored_hash(db.get_setting('panel_password_hash'))
+
+# Alertas: webhook en transición down/recover (V24); off si ALERT_WEBHOOK_URL vacío
+alert_manager = AlertManager(
+    webhook_url=os.getenv('ALERT_WEBHOOK_URL', ''),
+    interval=int(os.getenv('ALERT_INTERVAL', '60') or 60),
+    title=os.getenv('ALERT_TITLE', 'MC Panel'),
+)
+if alert_manager.enabled:
+    alert_manager.start(docker_client.is_container_running)
 
 
 # ==================== AUTH ====================
