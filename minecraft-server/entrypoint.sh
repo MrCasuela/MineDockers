@@ -8,26 +8,32 @@ cd "$MINECRAFT_HOME" || exit 1
 # Configurar EULA
 echo "eula=true" > eula.txt
 
-# Crear server.properties si no existe
-if [ ! -f "server.properties" ]; then
-    echo "Creando server.properties..."
-    cat > server.properties <<EOF
+# Crear server.properties SIEMPRE desde env (V12)
+# Nota: edits manuales dentro del contenedor se pierden — env es la fuente de verdad
+echo "Generando server.properties desde variables de entorno..."
+cat > server.properties <<EOF
 server-name=${SERVER_NAME:-Minecraft Forge Server}
 server-port=${SERVER_PORT:-25565}
 rcon.port=${RCON_PORT:-25575}
 rcon.password=${RCON_PASSWORD:-changeme}
 enable-rcon=true
 max-players=${MAX_PLAYERS:-20}
-difficulty=${DIFFICULTY:-2}
-gamemode=${GAMEMODE:-0}
+difficulty=${DIFFICULTY:-normal}
+gamemode=${GAMEMODE:-survival}
 motd=${SERVER_NAME:-Minecraft Forge Server}
-online-mode=true
-pvp=true
-enable-command-blocks=true
-spawn-protection=16
-view-distance=10
+online-mode=${ONLINE_MODE:-true}
+pvp=${PVP:-true}
+enable-command-blocks=${ENABLE_COMMAND_BLOCKS:-true}
+spawn-protection=${SPAWN_PROTECTION:-16}
+view-distance=${VIEW_DISTANCE:-10}
+white-list=${WHITE_LIST:-false}
 EOF
-fi
+
+# Advertir si el password RCON es placeholder (V18)
+case "$RCON_PASSWORD" in
+  ""|changeme|tu_contraseña_rcon_segura)
+    echo "⚠️  SECURITY: RCON_PASSWORD es placeholder/vacía — cámbiala en .env" ;;
+esac
 
 # Variables de memoria - sin comillas para que se expandan correctamente
 JAVA_XMS=${JAVA_XMS:-2G}
