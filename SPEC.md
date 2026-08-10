@@ -63,9 +63,9 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 | T4 | x | compose web-panel: quitar `user: 0:0`, `security_opt: no-new-privileges`, socket `ro` | V11 |
 | T5 | x | `web-panel/entrypoint.sh` (nuevo) + Dockerfile: root chown vols + gid socket auto-detect + `setpriv` drop a appuser | V11 |
 | T6 | x | `.env`/`.env.example`: `DB_*`→`DB_PATH`, `PANEL_*`, docs | V1,V9 |
-| T7 | ~ | `requirements.txt`: quitar `mysql-connector-python`/`PyMySQL`, +`PyJWT` | V1,V9 |
-| T8 | . | `utils/auth.py` (nuevo): JWT issue/verify, `compare_digest`, lockout, `@require_auth` | V9,V10 |
-| T9 | . | `app.py`: `/api/login`, `/api/me`, decoradores, CORS origins env, warnings secrets | V9,V10,V18,V19 |
+| T7 | x | `requirements.txt`: quitar `mysql-connector-python`/`PyMySQL`, +`PyJWT` | V1,V9 |
+| T8 | x | `utils/auth.py` (nuevo): JWT issue/verify, `compare_digest`, lockout, `@require_auth` | V9,V10 |
+| T9 | ~ | `app.py`: `/api/login`, `/api/me`, decoradores, CORS origins env, warnings secrets | V9,V10,V18,V19 |
 | T10 | . | frontend: `Login.jsx`, store auth+localStorage, axios interceptor, route guard, logout en Layout | V9 |
 | T11 | . | `nginx.conf`: X-Frame-Options, nosniff, Referrer-Policy, `/api` no-store | V9 |
 | T12 | . | `minecraft-server/entrypoint.sh`: server.properties siempre regenerado + vars (view-distance, pvp, white-list, motd) | V12 |
