@@ -10,6 +10,8 @@ import uuid as uuid_lib
 from typing import List, Dict, Any, Optional
 from datetime import datetime
 
+import requests
+
 logger = logging.getLogger(__name__)
 
 # Schema canónico SQLite (misma definición en database/schema.sql)
@@ -202,6 +204,21 @@ class Database:
             (1 if is_op else 0, uuid)
         )
 
+    def _fetch_mojang_uuid(self, name: str) -> Optional[str]:
+        """Busca UUID real en la API de Mojang (V14)"""
+        try:
+            resp = requests.get(
+                f"https://api.mojang.com/users/profiles/minecraft/{name}",
+                timeout=5,
+            )
+            if resp.status_code == 200:
+                uid = resp.json().get('id')
+                if uid and len(uid) == 32:
+                    return f"{uid[:8]}-{uid[8:12]}-{uid[12:16]}-{uid[16:20]}-{uid[20:]}"
+        except Exception as e:
+            logger.debug(f"Mojang API error for {name}: {e}")
+        return None
+
     def sync_online_players(self, player_names: list) -> None:
         """Marca jugadores de la lista como online y los demás como offline"""
         try:
@@ -217,9 +234,11 @@ class Database:
                         (now, name)
                     )
                 else:
+                    # UUID real de Mojang; fallback offline uuid4 (V14)
+                    player_uuid = self._fetch_mojang_uuid(name) or str(uuid_lib.uuid4())
                     self.execute_update(
                         "INSERT INTO players (uuid, username, status, first_join, last_join) VALUES (?, ?, 'online', ?, ?)",
-                        (str(uuid_lib.uuid4()), name, now, now)
+                        (player_uuid, name, now, now)
                     )
         except Exception as e:
             logger.error(f"Error syncing online players: {e}")
