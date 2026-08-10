@@ -50,8 +50,28 @@ class BackupHandler:
             logger.error(f"Error listing backups: {e}")
             return []
     
-    def create_backup(self, name: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """Crea un nuevo backup del servidor"""
+    def _freeze_world(self, rcon=None) -> None:
+        """Congela escrituras del mundo para backup consistente (V6):
+        save-all flush → save-off; restaura con save-on.
+        No-op si RCON no disponible."""
+        if rcon is None:
+            return
+        try:
+            rcon.execute_command('save-all flush')
+            rcon.execute_command('save-off')
+        except Exception as e:
+            logger.warning(f"World freeze failed (backup sin consistencia): {e}")
+
+    def _unfreeze_world(self, rcon=None) -> None:
+        if rcon is None:
+            return
+        try:
+            rcon.execute_command('save-on')
+        except Exception as e:
+            logger.warning(f"World unfreeze failed: {e}")
+
+    def create_backup(self, name: Optional[str] = None, rcon=None) -> Optional[Dict[str, Any]]:
+        """Crea un nuevo backup del servidor (consistente si rcon dado, V6)"""
         try:
             if not os.path.exists(self.server_dir):
                 logger.error(f"World directory not found: {self.server_dir}")
@@ -64,9 +84,19 @@ class BackupHandler:
             
             # Crear backup comprimido (mundo + DB) (V6)
             logger.info(f"Creating backup: {name}")
-            
-            cmd = f"tar -czf {filepath} -C / {self._backup_sources()}"
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+
+            # Congelar mundo: save-all flush + save-off (V6); unfreeze solo si freeze ocurrió
+            frozen = False
+            if rcon is not None and rcon.is_connected():
+                logger.info("World frozen (save-all flush, save-off)")
+                self._freeze_world(rcon)
+                frozen = True
+            try:
+                cmd = f"tar -czf {filepath} -C / {self._backup_sources()}"
+                result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+            finally:
+                if frozen:
+                    self._unfreeze_world(rcon)
             
             if result.returncode != 0:
                 logger.error(f"Backup creation failed: {result.stderr}")

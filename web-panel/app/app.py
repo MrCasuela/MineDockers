@@ -443,10 +443,10 @@ def get_backups():
 
 @app.route('/api/backups/create', methods=['POST'])
 def create_backup():
-    """Crea un nuevo backup del servidor"""
+    """Crea un nuevo backup del servidor (consistente, V6)"""
     try:
         name = request.json.get('name', None) if request.is_json else None
-        result = backup_handler.create_backup(name=name)
+        result = backup_handler.create_backup(name=name, rcon=rcon)
         _audit("backup.create", result.get('filename', '') if result else '')
 
         if not result:
