@@ -56,8 +56,10 @@ export default function Dashboard() {
   if (loading) return <LoadingSpinner />
 
   const onlineCount = players.filter(p => p.status === 'online').length
+  const maxPlayers = server.maxPlayers || 20
+  // La barra se topa en el máximo: nunca cruza la línea roja
   const chartData = [
-    { name: 'Jugadores', value: onlineCount },
+    { name: 'Jugadores', value: Math.min(onlineCount, maxPlayers) },
   ]
 
   const hasMemory = Number.isFinite(server.memory)
@@ -162,15 +164,18 @@ export default function Dashboard() {
               <YAxis stroke="#9CA3AF" domain={[0, (dataMax) => Math.max(dataMax + 2, (server.maxPlayers || 20) + 2)]} />
               <Tooltip
                 contentStyle={{ backgroundColor: '#1E293B', border: '1px solid #475569' }}
+                formatter={(value) =>
+                  onlineCount > maxPlayers ? [`${onlineCount} (pasó máx ${maxPlayers})`, 'Jugadores'] : [value, 'Jugadores']
+                }
               />
               <Bar dataKey="value" fill="#3B82F6" />
               <ReferenceLine
-                y={server.maxPlayers || 20}
+                y={maxPlayers}
                 stroke="#EF4444"
                 strokeDasharray="6 3"
                 strokeWidth={2}
                 label={{
-                  value: `Max: ${server.maxPlayers || 20}`,
+                  value: `Max: ${maxPlayers}`,
                   position: 'insideTopRight',
                   fill: '#EF4444',
                   fontWeight: 'bold',
