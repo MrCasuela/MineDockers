@@ -61,8 +61,8 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 | T2 | x | `database/schema.sql`: CREATE tables + índices + `is_op`; dies `init.sql` | V2,V3 |
 | T3 | x | compose: quitar `mysql-db` + `depends_on`, volumen `panel-data:/data`, env `DB_PATH` en web-panel | V1,V5 |
 | T4 | x | compose web-panel: quitar `user: 0:0`, `security_opt: no-new-privileges`, socket `ro` | V11 |
-| T5 | ~ | `web-panel/entrypoint.sh` (nuevo) + Dockerfile: root chown vols + gid socket auto-detect + `setpriv` drop a appuser | V11 |
-| T6 | . | `.env`/`.env.example`: `DB_*`→`DB_PATH`, `PANEL_*`, docs | V1,V9 |
+| T5 | x | `web-panel/entrypoint.sh` (nuevo) + Dockerfile: root chown vols + gid socket auto-detect + `setpriv` drop a appuser | V11 |
+| T6 | ~ | `.env`/`.env.example`: `DB_*`→`DB_PATH`, `PANEL_*`, docs | V1,V9 |
 | T7 | . | `requirements.txt`: quitar `mysql-connector-python`/`PyMySQL`, +`PyJWT` | V1,V9 |
 | T8 | . | `utils/auth.py` (nuevo): JWT issue/verify, `compare_digest`, lockout, `@require_auth` | V9,V10 |
 | T9 | . | `app.py`: `/api/login`, `/api/me`, decoradores, CORS origins env, warnings secrets | V9,V10,V18,V19 |
