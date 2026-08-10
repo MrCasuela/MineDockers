@@ -223,11 +223,18 @@ def stop_server():
 
 @app.route('/api/server/restart', methods=['POST'])
 def restart_server():
-    """Reinicia el servidor"""
+    """Reinicia el servidor: RCON stop → wait → docker start (V17)"""
+    import time
     try:
         delay = request.json.get('delay', 10) if request.is_json else 10
         result = rcon.restart_server(delay=delay)
-        return jsonify({'message': 'Server restart initiated', 'result': result}), 200
+        time.sleep(max(delay, 5) + 2)
+        container_status = docker_client.start_container()
+        return jsonify({
+            'message': 'Server restart initiated',
+            'result': result,
+            'container': container_status
+        }), 200
     except Exception as e:
         logger.error(f"Error restarting server: {e}")
         return jsonify({'error': str(e)}), 500
@@ -362,7 +369,7 @@ def unban_player(uuid):
 
 @app.route('/api/logs', methods=['GET'])
 def get_logs():
-    """Obtiene logs del servidor con filtrado opcional"""
+    """Obtiene logs del servidor desde Docker (V16, sin rama DB)"""
     try:
         limit = request.args.get('limit', 100, type=int)
         log_type = request.args.get('type', None)
@@ -371,8 +378,6 @@ def get_logs():
         if log_type:
             logs = [log for log in logs if log.get('level') == log_type]
 
-        if not logs:
-            logs = db.get_logs(limit=limit, log_type=log_type)
         return jsonify(logs), 200
     except Exception as e:
         logger.error(f"Error getting logs: {e}")
@@ -381,13 +386,11 @@ def get_logs():
 
 @app.route('/api/logs/download', methods=['GET'])
 def download_logs():
-    """Descarga logs del servidor en formato texto"""
+    """Descarga logs del servidor en formato texto desde Docker (V16)"""
     try:
         logs = docker_client.get_logs(limit=10000)
-        if not logs:
-            logs = db.get_logs(limit=10000)
         log_text = '\n'.join([f"{log['timestamp']} [{log['level']}] {log['message']}" for log in logs])
-        
+
         return log_text, 200, {
             'Content-Type': 'text/plain',
             'Content-Disposition': 'attachment; filename="server-logs.txt"'

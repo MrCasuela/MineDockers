@@ -72,8 +72,8 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 | T13 | x | `minecraft-server/Dockerfile`: `ARG JAVA_XMS=2G`/`JAVA_XMX=4G`, fix `ENV JAVA_XMX=$JAVA_XMS`→`$JAVA_XMX` | V13 |
 | T14 | x | `database.py`: UUID Mojang real (`api.mojang.com`) con fallback uuid4 | V14 |
 | T15 | x | `database.py`: playtime delta online→offline | V15 |
-| T16 | ~ | `app.py`: `/api/logs` sin fallback DB; `/api/server/restart` = stop+wait+start | V16,V17 |
-| T17 | . | compose: bind `./backups:/backups`; `backup.sh` + `backup_handler.py` incluyen `.db` | V6 |
+| T16 | x | `app.py`: `/api/logs` sin fallback DB; `/api/server/restart` = stop+wait+start | V16,V17 |
+| T17 | ~ | compose: bind `./backups:/backups`; `backup.sh` + `backup_handler.py` incluyen `.db` | V6 |
 | T18 | . | `scripts/migrate-mysql-to-sqlite.py` one-off: players/bans export | V2 |
 | T19 | . | README: auth, DB sqlite, backups, playit scripts, MySQL no expuesto | V1,V6,V9 |
 
