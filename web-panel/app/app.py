@@ -18,22 +18,30 @@ from utils.rcon_handler import RconHandler
 from utils.server_stats import ServerStats
 from utils.backup_handler import BackupHandler
 from utils.docker_client import DockerClient
+from utils.auth import AuthManager, is_placeholder
 
 # Configuración
 load_dotenv()
 app = Flask(__name__)
-CORS(app)
+
+# CORS restringido: orígenes desde env o solo same-origin (V19)
+_allowed_origins = os.getenv('PANEL_ALLOWED_ORIGINS', '')
+if _allowed_origins:
+    CORS(app, origins=[o.strip() for o in _allowed_origins.split(',') if o.strip()])
+else:
+    CORS(app, resources={r"/api/*": {"origins": []}})
 
 # Logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+# Autenticación del panel (V9, V10, V18)
+auth = AuthManager()
+auth.warn_if_placeholder()
+
 # Inicializar módulos
 db = Database(
-    host=os.getenv('DB_HOST', 'mysql-db'),
-    user=os.getenv('DB_USER', 'minecraft_user'),
-    password=os.getenv('DB_PASSWORD', 'minecraft_password'),
-    database=os.getenv('DB_NAME', 'minecraft_db')
+    db_path=os.getenv('DB_PATH', '/data/minecraft.db'),
 )
 
 rcon = RconHandler(
@@ -42,9 +50,69 @@ rcon = RconHandler(
     password=os.getenv('RCON_PASSWORD', '')
 )
 
+if is_placeholder(rcon.password):
+    logger.warning("SECURITY: RCON_PASSWORD es placeholder/vacía — cámbiala en .env (V18)")
+
 server_stats = ServerStats(db, rcon)
 backup_handler = BackupHandler(os.getenv('BACKUP_DIR', '/backups'))
 docker_client = DockerClient()
+
+
+# ==================== AUTH ====================
+
+@app.before_request
+def _enforce_auth():
+    """Protege todo /api/* salvo /health y /api/login (V9)"""
+    if not request.path.startswith('/api/'):
+        return
+    if request.path in ('/api/login', '/api/me', '/api/logout'):
+        return
+    return auth.enforce()
+
+
+@app.route('/api/login', methods=['POST'])
+def login():
+    """Autentica admin y emite token JWT (V9, V10)"""
+    data = request.get_json(silent=True) or {}
+    username = data.get('username', '')
+    password = data.get('password', '')
+
+    if not auth.enabled or not auth.configured:
+        return jsonify({'error': 'Autenticación no configurada (PANEL_ADMIN_PASSWORD / PANEL_SECRET_KEY en .env)'}), 503
+
+    client = request.headers.get('X-Forwarded-For', request.remote_addr or 'unknown')
+
+    if auth.is_locked(client):
+        return jsonify({'error': 'Demasiados intentos fallidos. Espera 5 minutos.'}), 429
+
+    if username == auth.username and auth.check_password(password):
+        token = auth.issue_token(username)
+        return jsonify({
+            'token': token,
+            'username': username,
+            'expires_in': auth.ttl
+        }), 200
+
+    auth.register_failure(client)
+    return jsonify({'error': 'Credenciales inválidas'}), 401
+
+
+@app.route('/api/me', methods=['GET'])
+def me():
+    """Devuelve el usuario autenticado (V9)"""
+    header = request.headers.get('Authorization', '')
+    if not header.startswith('Bearer '):
+        return jsonify({'error': 'Unauthorized'}), 401
+    user = auth.verify_token(header[len('Bearer '):])
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    return jsonify({'username': user}), 200
+
+
+@app.route('/api/logout', methods=['POST'])
+def logout():
+    """JWT stateless: el cliente descarta el token (V9)"""
+    return jsonify({'message': 'Sesión cerrada'}), 200
 
 
 # ==================== HEALTH & INFO ====================
