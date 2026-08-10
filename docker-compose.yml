@@ -38,8 +38,6 @@ services:
       - ./minecraft-server/mods:/minecraft/server/mods:ro
       - ./minecraft-server/config:/minecraft/server/config
       - playit-config:/etc/playit
-    depends_on:
-      - mysql-db
     networks:
       - minecraft-network
     restart: unless-stopped
@@ -55,34 +53,6 @@ services:
         max-size: "20m"
         max-file: "3"
 
-  # Base de datos MySQL
-  mysql-db:
-    image: mysql:8.0
-    container_name: minecraft-mysql
-    environment:
-      MYSQL_ROOT_PASSWORD: "${DB_ROOT_PASSWORD}"
-      MYSQL_DATABASE: "${DB_NAME}"
-      MYSQL_USER: "${DB_USER}"
-      MYSQL_PASSWORD: "${DB_PASSWORD}"
-    ports:
-      - "3306:3306"
-    volumes:
-      - mysql-data:/var/lib/mysql
-      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql
-    networks:
-      - minecraft-network
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "20m"
-        max-file: "3"
-
   # Panel web de control (API Backend)
   web-panel:
     build:
@@ -92,11 +62,7 @@ services:
     ports:
       - "8080:5000"
     environment:
-      DB_HOST: "mysql-db"
-      DB_PORT: "3306"
-      DB_NAME: "${DB_NAME}"
-      DB_USER: "${DB_USER}"
-      DB_PASSWORD: "${DB_PASSWORD}"
+      DB_PATH: "/data/minecraft.db"
       MC_HOST: "minecraft"
       MC_PORT: "25575"
       RCON_PASSWORD: "${RCON_PASSWORD}"
@@ -105,15 +71,22 @@ services:
       MC_CONTAINER_NAME: "minecraft-server"
       MC_VERSION: "${MC_VERSION}"
       FORGE_VERSION: "${FORGE_VERSION}"
+      PANEL_ADMIN_USER: "${PANEL_ADMIN_USER}"
+      PANEL_ADMIN_PASSWORD: "${PANEL_ADMIN_PASSWORD}"
+      PANEL_SECRET_KEY: "${PANEL_SECRET_KEY}"
+      PANEL_ENABLE_AUTH: "${PANEL_ENABLE_AUTH:-true}"
+      PANEL_TOKEN_TTL: "${PANEL_TOKEN_TTL:-43200}"
+      PANEL_ALLOWED_ORIGINS: "${PANEL_ALLOWED_ORIGINS:-}"
     depends_on:
-      - mysql-db
       - minecraft
     volumes:
       - ./web-panel/app:/app
       - backups:/backups
+      - panel-data:/data
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - minecraft-world:/minecraft/server/world
-    user: "0:0"
+    security_opt:
+      - no-new-privileges:true
     networks:
       - minecraft-network
     restart: unless-stopped
@@ -145,9 +118,9 @@ services:
 volumes:
   minecraft-world:
   minecraft-logs:
-  mysql-data:
   backups:
   playit-config:
+  panel-data:
 
 networks:
   minecraft-network:

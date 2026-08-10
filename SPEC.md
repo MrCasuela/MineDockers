@@ -59,10 +59,10 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 |----|--------|------|-------|
 | T1 | x | `utils/database.py` → sqlite3: WAL, FK on, lock, conexión por request | V2,V3,V4,V8 |
 | T2 | x | `database/schema.sql`: CREATE tables + índices + `is_op`; dies `init.sql` | V2,V3 |
-| T3 | . | compose: quitar `mysql-db` + `depends_on`, volumen `panel-data:/data`, env `DB_PATH` en web-panel | V1,V5 |
-| T4 | . | compose web-panel: `user: "appuser"`, `group_add: ["${DOCKER_HOST_GID:-999}"]`, `security_opt: no-new-privileges` | V11 |
-| T5 | . | `web-panel/entrypoint.sh` (nuevo) + Dockerfile: root chown volumes, drop a appuser, exec | V11 |
-| T6 | . | `.env`/`.env.example`: `DB_*`→`DB_PATH`, `PANEL_*`, `DOCKER_HOST_GID`, docs | V1,V9,V11 |
+| T3 | x | compose: quitar `mysql-db` + `depends_on`, volumen `panel-data:/data`, env `DB_PATH` en web-panel | V1,V5 |
+| T4 | x | compose web-panel: quitar `user: 0:0`, `security_opt: no-new-privileges`, socket `ro` | V11 |
+| T5 | ~ | `web-panel/entrypoint.sh` (nuevo) + Dockerfile: root chown vols + gid socket auto-detect + `setpriv` drop a appuser | V11 |
+| T6 | . | `.env`/`.env.example`: `DB_*`→`DB_PATH`, `PANEL_*`, docs | V1,V9 |
 | T7 | . | `requirements.txt`: quitar `mysql-connector-python`/`PyMySQL`, +`PyJWT` | V1,V9 |
 | T8 | . | `utils/auth.py` (nuevo): JWT issue/verify, `compare_digest`, lockout, `@require_auth` | V9,V10 |
 | T9 | . | `app.py`: `/api/login`, `/api/me`, decoradores, CORS origins env, warnings secrets | V9,V10,V18,V19 |
@@ -81,3 +81,4 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 
 | id | date | cause | fix |
 |----|------|-------|-----|
+| B1 | 2026-08-10 | `user:appuser`+`group_add` hardcoded rompe volúmenes root-owned; gid docker varía por host | entrypoint root: chown vols + gid socket auto-detect + `setpriv` drop |
