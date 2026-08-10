@@ -10,6 +10,14 @@ from typing import Dict, Any, Optional
 
 logger = logging.getLogger(__name__)
 
+# Nombres de jugador válidos (MC): 1-16 chars alfanuméricos/underscore (V28)
+PLAYER_NAME_RE = re.compile(r"^\w{1,16}$")
+
+
+def is_valid_player_name(name: str) -> bool:
+    """Salida de comandos (tps, etc.) jamás pasa como nombre de jugador (V28)"""
+    return bool(PLAYER_NAME_RE.match(name.strip()))
+
 
 class RconHandler:
     """Maneja conexión RCON con servidor Minecraft"""
@@ -21,8 +29,18 @@ class RconHandler:
         self.socket = None
         self.authenticated = False
     
+    def _recv_exact(self, n: int) -> bytes:
+        """Lee exactamente n bytes; TCP puede entregar parcial (V27)"""
+        data = b""
+        while len(data) < n:
+            chunk = self.socket.recv(n - len(data))
+            if not chunk:
+                break
+            data += chunk
+        return data
+
     def _send_packet(self, packet_type: int, payload: str) -> Optional[str]:
-        """Envía un paquete RCON y recibe respuesta"""
+        """Envía un paquete RCON y recibe respuesta (byte-exacta, V27)"""
         try:
             if not self.socket:
                 self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -36,11 +54,23 @@ class RconHandler:
             
             self.socket.sendall(packet)
             
-            # Recibir respuesta
-            response_length = struct.unpack('<i', self.socket.recv(4))[0]
-            response = self.socket.recv(response_length).decode('utf-8', errors='ignore')
-            response = response.rstrip('\x00')
-            
+            # Recibir respuesta: header exacto + tamaño válido (V27)
+            header = self._recv_exact(4)
+            if len(header) < 4:
+                raise ConnectionError("RCON response header truncated")
+            response_length = struct.unpack('<i', header)[0]
+            if not (0 < response_length <= 16 * 1024):
+                raise ValueError(f"RCON invalid response length: {response_length}")
+
+            body = self._recv_exact(response_length)
+            if len(body) < response_length:
+                raise ConnectionError("RCON response body truncated")
+
+            # Cuerpo RCON = id(4) | type(4) | datos; saltar id/type si coincide (V27)
+            if len(body) >= 8 and body[:4] == struct.pack('<i', packet_id):
+                body = body[8:]
+
+            response = body.decode('utf-8', errors='ignore').rstrip('\x00')
             return response
         except Exception as e:
             logger.error(f"RCON packet error: {e}")
@@ -111,7 +141,7 @@ class RconHandler:
             if ':' in response:
                 names_part = response.split(':', 1)[1].strip()
                 if names_part:
-                    players = [n.strip() for n in names_part.split(',') if n.strip()]
+                    players = [n.strip() for n in names_part.split(',') if n.strip() and is_valid_player_name(n)]
             return players, current, max_p
         except Exception as e:
             logger.error(f"Error parsing list response: {e}")

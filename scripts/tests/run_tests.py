@@ -103,5 +103,66 @@ class TestWhitelist(unittest.TestCase):
         self.assertEqual(db.get_whitelist(), [])
 
 
+class TestRconParse(unittest.TestCase):
+    """V28: salida de comandos (tps) jamás entra como jugador"""
+
+    def setUp(self):
+        from utils.rcon_handler import RconHandler
+        self.rcon = RconHandler("localhost", 25575, "x")
+
+    def test_tps_garbage_not_player(self):
+        resp = ("There are 1 of a max of 20 players online: "
+                "overworld (minecraft:overworld): Mean tick time: 2.118 ms. Mean TPS: 20.000")
+        players, cur, mx = self.rcon._parse_list(resp)
+        self.assertEqual(players, [])
+        self.assertEqual(cur, 1)
+
+    def test_valid_names(self):
+        players, cur, mx = self.rcon._parse_list(
+            "There are 2 of a max of 20 players online: Steve, alex_123")
+        self.assertEqual(players, ["Steve", "alex_123"])
+
+
+class TestRconRecvExact(unittest.TestCase):
+    """V27: recv parcial se ensambla; tamaño malo resetea conexión"""
+
+    class FakeSocket:
+        def __init__(self, chunks):
+            self.buf = b"".join(chunks)
+        def recv(self, n):
+            out = self.buf[:n]
+            self.buf = self.buf[n:]
+            return out
+        def sendall(self, data):
+            return None
+        def close(self):
+            pass
+
+    def test_partial_read_assembles(self):
+        import struct
+        from utils.rcon_handler import RconHandler
+        payload = b"hello world\x00\x00"
+        # Formato de RESPUESTA RCON: size | id | type | body(+2 nuls)
+        body = struct.pack("<i", 0) + struct.pack("<i", 2) + payload
+        msg = struct.pack("<i", len(body)) + body
+        s = self.FakeSocket([msg[:1], msg[1:5], msg[5:12], msg[12:]])  # 4 trozos parciales
+        r = RconHandler("h", 1, "p")
+        r.socket = s
+        r.authenticated = True
+        out = r._send_packet(2, "hello")
+        self.assertEqual(out, "hello world")
+
+    def test_bad_size_raises_reset(self):
+        import struct
+        from utils.rcon_handler import RconHandler
+        s = self.FakeSocket([struct.pack("<i", 10 ** 9)])
+        r = RconHandler("h", 1, "p")
+        r.socket = s
+        r.authenticated = True
+        out = r._send_packet(2, "x")
+        self.assertIsNone(out)
+        self.assertIsNone(r.socket)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

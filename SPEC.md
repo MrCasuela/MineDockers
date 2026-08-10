@@ -59,6 +59,8 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 - V24 — alertas: webhook (ntfy-style) en transición down→recover cuando `ALERT_WEBHOOK_URL` set; vacío = off, sin críticas.
 - V25 — RCON NO publicado al host: solo red interna compose (`MC_HOST=minecraft`).
 - V26 — clamps inputs: `delay` restart int 5–60; `limit` logs 1–1000; `Retry-After` header en 429.
+- V27 — RCON: lectura de respuesta byte-exacta (loop `recv` hasta `response_length`); tamaño inválido (>16KB) → reset conexión, nunca parsear basura.
+- V28 — nombres de jugador validados `^\w{1,16}$` antes de entrar a `players`; salida de comandos (tps/etc.) jamás se registra como jugador.
 
 ## §T v2.2 — endurecimiento fino + features
 
@@ -108,3 +110,4 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 | id | date | cause | fix |
 |----|------|-------|-----|
 | B1 | 2026-08-10 | `user:appuser`+`group_add` hardcoded rompe volúmenes root-owned; gid docker varía por host | entrypoint root: chown vols + gid socket auto-detect + `setpriv` drop |
+| B2 | 2026-08-10 | `socket.recv` parcial deja resto en buffer; texto de `forge tps` se parsea como jugador y entra a `players` | V27,V28 |
