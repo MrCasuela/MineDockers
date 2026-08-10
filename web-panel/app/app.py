@@ -83,7 +83,9 @@ def login():
     client = request.headers.get('X-Forwarded-For', request.remote_addr or 'unknown')
 
     if auth.is_locked(client):
-        return jsonify({'error': 'Demasiados intentos fallidos. Espera 5 minutos.'}), 429
+        response = jsonify({'error': 'Demasiados intentos fallidos. Espera 5 minutos.'})
+        response.headers['Retry-After'] = '300'  # V26
+        return response, 429
 
     if username == auth.username and auth.check_password(password):
         token = auth.issue_token(username)
@@ -226,9 +228,13 @@ def restart_server():
     """Reinicia el servidor: RCON stop → wait → docker start (V17)"""
     import time
     try:
-        delay = request.json.get('delay', 10) if request.is_json else 10
+        try:
+            delay = int(request.json.get('delay', 10)) if request.is_json else 10
+        except (TypeError, ValueError):
+            delay = 10
+        delay = max(5, min(delay, 60))  # clamp 5-60 (V26)
         result = rcon.restart_server(delay=delay)
-        time.sleep(max(delay, 5) + 2)
+        time.sleep(delay + 2)
         container_status = docker_client.start_container()
         return jsonify({
             'message': 'Server restart initiated',
@@ -371,7 +377,7 @@ def unban_player(uuid):
 def get_logs():
     """Obtiene logs del servidor desde Docker (V16, sin rama DB)"""
     try:
-        limit = request.args.get('limit', 100, type=int)
+        limit = max(1, min(request.args.get('limit', 100, type=int) or 100, 1000))  # clamp (V26)
         log_type = request.args.get('type', None)
 
         logs = docker_client.get_logs(limit=limit)
@@ -388,7 +394,8 @@ def get_logs():
 def download_logs():
     """Descarga logs del servidor en formato texto desde Docker (V16)"""
     try:
-        logs = docker_client.get_logs(limit=10000)
+        limit = max(1, min(request.args.get('limit', 1000, type=int) or 1000, 1000))  # clamp (V26)
+        logs = docker_client.get_logs(limit=limit)
         log_text = '\n'.join([f"{log['timestamp']} [{log['level']}] {log['message']}" for log in logs])
 
         return log_text, 200, {
