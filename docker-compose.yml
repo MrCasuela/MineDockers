@@ -11,8 +11,7 @@ services:
         SERVER_TYPE: "${SERVER_TYPE:-forge}"
     container_name: minecraft-server
     ports:
-      - "25565:25565"  # Puerto del servidor Minecraft
-      - "25575:25575"  # RCON (control remoto)
+      - "25565:25565"  # Puerto del servidor Minecraft (RCON solo red interna, V25)
     environment:
       EULA: "TRUE"
       SERVER_NAME: "${MC_SERVER_NAME}"
