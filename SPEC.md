@@ -74,8 +74,8 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 | T15 | x | `database.py`: playtime delta online→offline | V15 |
 | T16 | x | `app.py`: `/api/logs` sin fallback DB; `/api/server/restart` = stop+wait+start | V16,V17 |
 | T17 | x | compose: bind `./backups:/backups`; `backup.sh` + `backup_handler.py` incluyen `.db` | V6 |
-| T18 | ~ | `scripts/migrate-mysql-to-sqlite.py` one-off: players/bans export | V2 |
-| T19 | . | README: auth, DB sqlite, backups, playit scripts, MySQL no expuesto | V1,V6,V9 |
+| T18 | x | `scripts/migrate-mysql-to-sqlite.py` one-off: players/bans export | V2 |
+| T19 | x | README: auth, DB sqlite, backups, playit scripts, MySQL no expuesto | V1,V6,V9 |
 
 ## §B
 

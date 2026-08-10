@@ -1,6 +1,6 @@
 # 🎮 Servidor Minecraft Forge con Docker
 
-Proyecto completo para ejecutar un servidor Minecraft Forge utilizando Docker Compose, incluye base de datos MySQL y panel web de control.
+Proyecto completo para ejecutar un servidor Minecraft Forge utilizando Docker Compose, incluye base de datos SQLite y panel web de control con autenticación. Sin MySQL.
 
 ## 📋 Requisitos Previos
 
@@ -25,18 +25,27 @@ Minecraft-Dockers/
 │   └── scripts/
 │       └── entrypoint.sh       # Script de inicio
 │
-├── database/                   # Base de datos MySQL
-│   └── init.sql               # Script de inicialización
+├── database/                   # Schema SQLite
+│   └── schema.sql              # Schema canónico (mismo que SCHEMA en database.py)
+│
+├── backups/                    # Backups mundo + DB (bind ./backups)
 │
 ├── web-panel/                 # Panel web de control
 │   ├── Dockerfile
 │   ├── requirements.txt
 │   └── app/
-│       └── app.py
+│       ├── app.py
+│       ├── entrypoint.sh      # Root → setpriv appuser (no-root, gid socket auto)
+│       ├── frontend/          # React (login JWT)
+│       └── utils/
+│           ├── database.py    # SQLite (WAL), sin MySQL
+│           ├── auth.py        # AuthManager (JWT HS256, lockout)
+│           └── backup_handler.py
 │
 └── scripts/                   # Scripts auxiliares
     ├── backup.sh
-    └── restore.sh
+    ├── restore.sh
+    └── migrate-mysql-to-sqlite.py
 ```
 
 ## 🚀 Inicio Rápido
@@ -70,13 +79,13 @@ docker compose logs -f minecraft
 ### 3. Verificar estado
 
 ```bash
-# Ver todos los servicios
+# Ver servicios
 docker compose ps
 
 # Ver logs específicos
 docker compose logs minecraft
-docker compose logs mysql-db
 docker compose logs web-panel
+docker compose logs frontend
 ```
 
 ## ⚙️ Configuración
@@ -95,6 +104,14 @@ Edita el archivo `.env` para personalizar:
 | `JAVA_XMX` | Memoria máxima Java | 4G |
 | `JAVA_XMS` | Memoria mínima Java | 2G |
 | `RCON_PASSWORD` | Contraseña RCON | segura123 |
+| `PANEL_ADMIN_USER` | Usuario admin del panel | admin |
+| `PANEL_ADMIN_PASSWORD` | Contraseña admin (obligatoria) | — |
+| `PANEL_SECRET_KEY` | Secreto JWT (obligatorio) | — |
+| `PANEL_ENABLE_AUTH` | Forzar auth (siempre true si hay secret+pw) | true |
+| `PANEL_ALLOWED_ORIGINS` | Orígenes CORS permitidos | localhost:8080 |
+| `DB_PATH` | Ruta SQLite en volumen panel-data | /data/minecraft.db |
+
+> **Seguridad**: sin `PANEL_SECRET_KEY` y `PANEL_ADMIN_PASSWORD` el panel arranca en modo degradado con warnings. Establece ambos.
 
 ## 🌐 Playit.gg - Exponer Servidor en Internet
 
@@ -174,32 +191,38 @@ docker compose restart minecraft
 
 ### Configuración del Servidor
 
-El archivo `server.properties` se genera automáticamente. Para personalizarlo:
+El archivo `server.properties` se regenera en cada arranque desde `.env` (V12). Cambios manuales dentro del contenedor se pierden. Personaliza vía `.env`:
 
 ```bash
-# Acceder al contenedor
-docker compose exec minecraft bash
-
-# Editar propiedades
-nano server.properties
-
-# Reiniciar
-exit
-docker compose restart minecraft
+# Valores disponibles en .env
+ONLINE_MODE=true
+PVP=true
+VIEW_DISTANCE=10
+WHITE_LIST=false
+SPAWN_PROTECTION=16
+MAX_PLAYERS=20
+DIFFICULTY=2
 ```
+
+Reinicia para aplicar: `docker compose restart minecraft`
 
 ## 🌐 Panel Web
 
-El panel web está disponible en `http://localhost:8080`
+El panel web está disponible en `http://localhost:8080`. El frontend hace login vía JWT bearer; todos los `/api/*` requieren token salvo `/api/login` y `/health`.
 
 ### Endpoints de API
 
 - `GET /` - Estado del panel
-- `GET /health` - Health check
+- `GET /health` - Health check (público)
+- `POST /api/login` - Login admin → JWT (público)
+- `GET /api/me` - Información del token actual
+- `POST /api/logout` - Invalidar token
 - `GET /api/players` - Lista de jugadores
 - `GET /api/players/<uuid>` - Detalles de jugador
 - `GET /api/server/stats` - Estadísticas del servidor
-- `GET /api/logs` - Logs del servidor
+- `GET /api/logs` - Logs del servidor (desde Docker)
+- `GET /api/logs/download` - Descarga logs
+- `POST /api/server/restart` - Reinicio (RCON stop → wait → docker start)
 - `GET /api/bans` - Lista de bans activos
 
 ## 🎮 Conectar al Servidor
@@ -212,76 +235,56 @@ El panel web está disponible en `http://localhost:8080`
 
 ### Internet Global (playit.gg) 🌐
 
-**Opción recomendada para jugar desde cualquier lugar sin port forwarding:**
+Sin port forwarding, usando el servicio playit.gg del contenedor (`ENABLE_PLAYIT=true`):
 
 ```bash
-# Terminal 1: Iniciar servidor
-docker compose up -d
-docker compose logs -f minecraft
+# Primera vez: vincular cuenta
+./scripts/playit-docker-setup.sh
 
-# Terminal 2: En otra ventana
-./scripts/playit-setup.sh    # (solo primera vez)
-./scripts/playit-run.sh
+# Ver URL asignada en logs
+docker compose logs -f minecraft
 ```
 
-playit.gg te dará una URL como: `play.playit.gg:12345`
-
-Los jugadores conectan a esa URL en Minecraft.
-
-**Ventajas:**
-- ✅ 100% Gratis
-- ✅ Sin router/port forwarding
-- ✅ URL estable
-- ✅ Optimizado para gaming
-
-Ver [TUNNELING.md](TUNNELING.md) para más detalles.
+Busca en logs: `🌐 Tu URL: play.playit.gg:XXXXX` — los jugadores conectan a esa URL.
 
 ## 💾 Backup y Restauración
+
+Los backups incluyen mundo + base de datos SQLite (V6). Se guardan en `./backups/` (bind mount compartido con web-panel).
 
 ### Crear Backup
 
 ```bash
-# Backup manual de datos
-docker compose exec minecraft tar czf /backup_world_$(date +%Y%m%d_%H%M%S).tar.gz /minecraft/server/world
-
-# Copiar backup a tu máquina
-docker cp minecraft-server:/backup_*.tar.gz ./backups/
+./scripts/backup.sh
 ```
+
+Genera `./backups/minecraft_backup_<timestamp>.tar.gz` (mundo + `.db`) y mantiene los últimos 7.
 
 ### Restaurar Backup
 
 ```bash
-# Detener servidor
+./scripts/restore.sh            # pide el archivo a restaurar
+```
+
+O manualmente (servidor detenido):
+
+```bash
 docker compose stop minecraft
-
-# Restaurar datos
-docker compose exec minecraft tar xzf /ruta/al/backup.tar.gz
-
-# Reiniciar
+cat ./backups/minecraft_backup_xxx.tar.gz | docker compose exec -T web-panel tar xzf - -C /
 docker compose start minecraft
 ```
 
+### Migración desde MySQL (one-off)
+
+```bash
+pip install PyMySQL
+python scripts/migrate-mysql-to-sqlite.py --mysql-host H --mysql-user U --mysql-password P --mysql-db D
+```
+
+Exporta players, stats, bans, whitelist y logs a la SQLite. Ver `--help`.
+
 ## 🌐 Acceso Remoto (Tunneling)
 
-Para exponer tu servidor a internet sin port forwarding:
-
-### Opción 1: playit.gg (RECOMENDADO) ⭐
-```bash
-./scripts/playit-setup.sh    # Instalar (una sola vez)
-./scripts/playit-run.sh      # Ejecutar en otra terminal
-```
-- 100% Gratuito
-- Optimizado para gaming
-- URL estable
-
-### Opción 2: Ngrok
-```bash
-wget https://bin.equinox.io/c/4VmDzA7iaHg/ngrok-stable-linux-amd64.zip
-unzip ngrok-stable-linux-amd64.zip
-./ngrok tcp 25565
-```
-
-Ver [TUNNELING.md](TUNNELING.md) para guía completa.
+playit.gg integrado en el contenedor `minecraft` (`ENABLE_PLAYIT=true` + `./scripts/playit-docker-setup.sh` para vincular la cuenta). Ver sección "Internet Global" arriba.
 
 ## 🛠️ Comandos Útiles
 
@@ -345,29 +348,33 @@ JAVA_XMS=4G
 docker compose restart minecraft
 ```
 
-### Base de datos no conecta
+### Base de datos no responde
+
+El panel usa SQLite en el volumen `panel-data` (ruta `DB_PATH`). Verificar:
 
 ```bash
-# Verificar estado de MySQL
-docker compose logs mysql-db
+# Estado del panel
+docker compose logs web-panel
 
-# Reiniciar base de datos
-docker compose restart mysql-db
+# Inspeccionar la DB desde el contenedor
+docker compose exec web-panel python -c "import sqlite3; c=sqlite3.connect('/data/minecraft.db'); print(c.execute('SELECT count(*) FROM players').fetchone())"
 ```
+
+Si la DB está corrupta o vacía, restaura desde un backup (`./scripts/restore.sh`).
 
 ## 📝 Notas Importantes
 
-- **Permisos**: El proyecto usa usuarios no-root por seguridad
-- **Almacenamiento**: Los datos persisten en volúmenes Docker
-- **Seguridad**: Cambia las contraseñas en `.env` antes de usar en producción
-- **Puertos**: Asegúrate que los puertos estén disponibles (25565, 3306, 8080)
+- **Permisos**: web-panel corre no-root (entrypoint: chown volúmenes + gid socket docker auto-detect + `setpriv` drop)
+- **Almacenamiento**: datos en volúmenes Docker (`panel-data` para SQLite, `minecraft-world` para el mundo)
+- **Seguridad**: establece `PANEL_ADMIN_PASSWORD` y `PANEL_SECRET_KEY` en `.env` antes de producción; socket docker montado read-only
+- **Puertos**: asegúrate que estén disponibles (25565, 8080)
 
 ## 🔗 Referencias Útiles
 
 - [Forge Minecraft](https://files.minecraftforge.net/)
 - [Docker Documentation](https://docs.docker.com/)
 - [Docker Compose](https://docs.docker.com/compose/)
-- [MySQL Docker](https://hub.docker.com/_/mysql)
+- [SQLite](https://www.sqlite.org/)
 
 ## 📄 Licencia
 
