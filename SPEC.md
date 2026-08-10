@@ -77,7 +77,7 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 | T30 | x | password: tabla `settings` + `POST /api/settings/password` (current+new, pbkdf2); env bootstrap; UI form Layout | V23 |
 | T31 | x | alertas: `utils/alerting.py` thread poll estado; webhook en down/recover; env `ALERT_WEBHOOK_URL`,`ALERT_INTERVAL` | V24 |
 | T32 | x | README: HTTPS docs-only (Caddyfile sample + CA local + `PANEL_ALLOWED_ORIGINS`) | - |
-| T33 | ~ | verify final: `compose config -q` + tests + `npm run build` | V1,V9 |
+| T33 | x | verify final: `compose config -q` + tests + `npm run build` | V1,V9 |
 
 ## §T
 
