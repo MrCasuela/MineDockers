@@ -219,14 +219,36 @@ class Database:
             logger.debug(f"Mojang API error for {name}: {e}")
         return None
 
+    def _accrue_playtime(self, uuid: str, last_join) -> None:
+        """Suma minutos transcurridos desde last_join a total_playtime (V15)"""
+        try:
+            last = datetime.fromisoformat(str(last_join))
+            delta_min = int((datetime.now() - last).total_seconds() // 60)
+            if delta_min > 0:
+                self.execute_update(
+                    "UPDATE players SET total_playtime = total_playtime + ? WHERE uuid = ?",
+                    (delta_min, uuid)
+                )
+        except Exception as e:
+            logger.debug(f"Playtime accrue error: {e}")
+
     def sync_online_players(self, player_names: list) -> None:
         """Marca jugadores de la lista como online y los demás como offline"""
         try:
+            names = set(player_names or [])
+
+            # Quienes salen de online: acumular playtime (V15)
+            for row in self.execute_query(
+                "SELECT uuid, username, last_join FROM players WHERE status = 'online'"
+            ):
+                if row['username'] not in names:
+                    self._accrue_playtime(row['uuid'], row['last_join'])
+
             self.execute_update("UPDATE players SET status = 'offline' WHERE status = 'online'")
-            if not player_names:
+            if not names:
                 return
             now = datetime.now()
-            for name in player_names:
+            for name in names:
                 existing = self.get_player_by_name(name)
                 if existing:
                     self.execute_update(
