@@ -55,8 +55,9 @@ export default function Dashboard() {
 
   if (loading) return <LoadingSpinner />
 
+  const onlineCount = players.filter(p => p.status === 'online').length
   const chartData = [
-    { name: 'Jugadores', value: players.length || 0 },
+    { name: 'Jugadores', value: onlineCount },
   ]
 
   const hasMemory = Number.isFinite(server.memory)
