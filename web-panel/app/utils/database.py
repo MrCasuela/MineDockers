@@ -1,92 +1,165 @@
 """
-Database handler para conexiones MySQL y consultas
+Database handler para SQLite (panel web)
 """
 
-import uuid as uuid_lib
-import mysql.connector
 import logging
+import os
+import sqlite3
+import threading
+import uuid as uuid_lib
 from typing import List, Dict, Any, Optional
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
+# Schema canónico SQLite (misma definición en database/schema.sql)
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS players (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uuid TEXT UNIQUE NOT NULL,
+    username TEXT NOT NULL,
+    first_join TEXT DEFAULT (datetime('now')),
+    last_join TEXT,
+    total_playtime INTEGER DEFAULT 0,
+    status TEXT DEFAULT 'offline',
+    is_op INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS player_stats (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    player_id INTEGER NOT NULL,
+    kills INTEGER DEFAULT 0,
+    deaths INTEGER DEFAULT 0,
+    blocks_placed INTEGER DEFAULT 0,
+    blocks_broken INTEGER DEFAULT 0,
+    distance_traveled INTEGER DEFAULT 0,
+    updated_at TEXT,
+    FOREIGN KEY (player_id) REFERENCES players(id) ON DELETE CASCADE,
+    UNIQUE (player_id)
+);
+
+CREATE TABLE IF NOT EXISTS bans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uuid TEXT NOT NULL,
+    username TEXT NOT NULL,
+    reason TEXT,
+    banned_by TEXT,
+    banned_at TEXT DEFAULT (datetime('now')),
+    expires_at TEXT,
+    is_permanent INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS whitelist (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uuid TEXT UNIQUE NOT NULL,
+    username TEXT NOT NULL,
+    added_by TEXT,
+    added_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS server_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    log_type TEXT NOT NULL,
+    message TEXT NOT NULL,
+    player_id INTEGER,
+    created_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (player_id) REFERENCES players(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_players_uuid ON players(uuid);
+CREATE INDEX IF NOT EXISTS idx_players_username ON players(username);
+CREATE INDEX IF NOT EXISTS idx_server_logs_player ON server_logs(player_id);
+CREATE INDEX IF NOT EXISTS idx_server_logs_type ON server_logs(log_type);
+CREATE INDEX IF NOT EXISTS idx_bans_uuid ON bans(uuid);
+"""
+
 
 class Database:
-    """Gestiona conexiones y consultas a MySQL"""
-    
-    def __init__(self, host: str, user: str, password: str, database: str, port: int = 3306):
-        self.config = {
-            'host': host,
-            'port': port,
-            'user': user,
-            'password': password,
-            'database': database
-        }
-        self.connection = None
-        self._connect()
-        self._migrate()
-    
-    def _connect(self):
-        """Establece conexión a la base de datos"""
+    """Gestiona conexiones y consultas a SQLite"""
+
+    def __init__(self, db_path: str = "/data/minecraft.db", **kwargs):
+        # kwargs acepta host/user/password/database legacy — se ignoran
+        self.db_path = db_path
+        self._lock = threading.Lock()
+        self._init_db()
+
+    def _connect(self) -> Optional[sqlite3.Connection]:
+        """Abre conexión nueva: WAL + foreign_keys ON (V3, V8)"""
         try:
-            self.connection = mysql.connector.connect(**self.config)
-            logger.info("Database connection established")
+            os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
+            conn = sqlite3.connect(self.db_path, timeout=30, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            return conn
         except Exception as e:
-            logger.error(f"Database connection failed: {e}")
-            self.connection = None
-    
-    def _migrate(self):
-        """Aplica migraciones a DBs existentes"""
+            logger.error(f"SQLite connection failed: {e}")
+            return None
+
+    def _init_db(self):
+        """Crea schema si la DB no existe (fresh install sin pasos extra)"""
+        conn = self._connect()
+        if not conn:
+            return
         try:
-            self.execute_update(
-                "ALTER TABLE players ADD COLUMN IF NOT EXISTS is_op BOOLEAN DEFAULT 0"
-            )
+            conn.executescript(SCHEMA)
+            conn.commit()
         except Exception as e:
-            logger.warning(f"Migration warning: {e}")
+            logger.error(f"Schema init failed: {e}")
+        finally:
+            conn.close()
 
     def is_connected(self) -> bool:
-        """Verifica si la conexión está activa"""
-        try:
-            if self.connection:
-                self.connection.ping()
-                return True
-        except:
-            self._connect()
-        return self.connection is not None
-    
-    def execute_query(self, query: str, params: tuple = None) -> List[Dict]:
-        """Ejecuta una consulta SELECT"""
-        try:
-            if not self.is_connected():
-                return []
-            
-            cursor = self.connection.cursor(dictionary=True)
-            cursor.execute(query, params or ())
-            result = cursor.fetchall()
-            cursor.close()
-            return result
-        except Exception as e:
-            logger.error(f"Query error: {e}")
-            return []
-    
-    def execute_update(self, query: str, params: tuple = None) -> bool:
-        """Ejecuta INSERT, UPDATE o DELETE"""
-        try:
-            if not self.is_connected():
-                return False
-            
-            cursor = self.connection.cursor()
-            cursor.execute(query, params or ())
-            self.connection.commit()
-            cursor.close()
-            return True
-        except Exception as e:
-            logger.error(f"Update error: {e}")
-            self.connection.rollback()
+        """Archivo existe + PRAGMA integrity_check ok (V7)"""
+        if not os.path.exists(self.db_path):
             return False
-    
+        conn = self._connect()
+        if not conn:
+            return False
+        try:
+            row = conn.execute("PRAGMA integrity_check").fetchone()
+            return bool(row) and row[0] == "ok"
+        except Exception as e:
+            logger.error(f"Integrity check error: {e}")
+            return False
+        finally:
+            conn.close()
+
+    def execute_query(self, query: str, params: tuple = None) -> List[Dict]:
+        """Ejecuta consulta SELECT"""
+        with self._lock:
+            conn = self._connect()
+            if not conn:
+                return []
+            try:
+                cursor = conn.execute(query, params or ())
+                rows = [dict(row) for row in cursor.fetchall()]
+                cursor.close()
+                return rows
+            except Exception as e:
+                logger.error(f"Query error: {e}")
+                return []
+            finally:
+                conn.close()
+
+    def execute_update(self, query: str, params: tuple = None) -> bool:
+        """Ejecuta INSERT, UPDATE o DELETE (escritura serializada V4)"""
+        with self._lock:
+            conn = self._connect()
+            if not conn:
+                return False
+            try:
+                conn.execute(query, params or ())
+                conn.commit()
+                return True
+            except Exception as e:
+                logger.error(f"Update error: {e}")
+                return False
+            finally:
+                conn.close()
+
     # ==================== PLAYERS ====================
-    
+
     def get_all_players(self) -> List[Dict]:
         """Obtiene lista de todos los jugadores"""
         query = """
@@ -105,7 +178,7 @@ class Database:
                    total_playtime AS playtime, status, first_join AS created_at,
                    is_op
             FROM players
-            WHERE uuid = %s
+            WHERE uuid = ?
         """
         results = self.execute_query(query, (uuid,))
         return results[0] if results else None
@@ -117,7 +190,7 @@ class Database:
                    total_playtime AS playtime, status, first_join AS created_at,
                    is_op
             FROM players
-            WHERE username = %s
+            WHERE username = ?
         """
         results = self.execute_query(query, (name,))
         return results[0] if results else None
@@ -125,12 +198,12 @@ class Database:
     def set_player_op(self, uuid: str, is_op: bool) -> bool:
         """Actualiza el estado de operador de un jugador"""
         return self.execute_update(
-            "UPDATE players SET is_op = %s WHERE uuid = %s",
+            "UPDATE players SET is_op = ? WHERE uuid = ?",
             (1 if is_op else 0, uuid)
         )
-    
+
     def sync_online_players(self, player_names: list) -> None:
-        """Marca jugadores de la lista como online y todos los demás como offline"""
+        """Marca jugadores de la lista como online y los demás como offline"""
         try:
             self.execute_update("UPDATE players SET status = 'offline' WHERE status = 'online'")
             if not player_names:
@@ -140,12 +213,12 @@ class Database:
                 existing = self.get_player_by_name(name)
                 if existing:
                     self.execute_update(
-                        "UPDATE players SET status = 'online', last_join = %s WHERE username = %s",
+                        "UPDATE players SET status = 'online', last_join = ? WHERE username = ?",
                         (now, name)
                     )
                 else:
                     self.execute_update(
-                        "INSERT INTO players (uuid, username, status, first_join, last_join) VALUES (%s, %s, 'online', %s, %s)",
+                        "INSERT INTO players (uuid, username, status, first_join, last_join) VALUES (?, ?, 'online', ?, ?)",
                         (str(uuid_lib.uuid4()), name, now, now)
                     )
         except Exception as e:
@@ -155,53 +228,49 @@ class Database:
         """Marca un jugador como baneado"""
         query = """
             INSERT INTO bans (uuid, username, reason, is_permanent, banned_at)
-            SELECT uuid, username, %s, 1, NOW() FROM players WHERE uuid = %s
+            SELECT uuid, username, ?, 1, datetime('now') FROM players WHERE uuid = ?
         """
         return self.execute_update(query, (reason, uuid))
-    
+
     def unban_player(self, uuid: str) -> bool:
         """Desbanea un jugador"""
-        query = """
-            DELETE FROM bans WHERE uuid = %s
-        """
-        return self.execute_update(query, (uuid,))
-    
+        return self.execute_update(
+            "DELETE FROM bans WHERE uuid = ?", (uuid,)
+        )
+
     # ==================== LOGS ====================
-    
+
     def get_logs(self, limit: int = 100, log_type: Optional[str] = None) -> List[Dict]:
-        """Obtiene logs del servidor"""
+        """Obtiene logs del servidor (reservado para futuro ingest)"""
         if log_type:
             query = """
                 SELECT created_at AS timestamp, log_type AS level, message, log_type
                 FROM server_logs
-                WHERE log_type = %s
+                WHERE log_type = ?
                 ORDER BY created_at DESC
-                LIMIT %s
+                LIMIT ?
             """
             return self.execute_query(query, (log_type, limit))
-        else:
-            query = """
-                SELECT created_at AS timestamp, log_type AS level, message, log_type
-                FROM server_logs
-                ORDER BY created_at DESC
-                LIMIT %s
-            """
-            return self.execute_query(query, (limit,))
-    
+        query = """
+            SELECT created_at AS timestamp, log_type AS level, message, log_type
+            FROM server_logs
+            ORDER BY created_at DESC
+            LIMIT ?
+        """
+        return self.execute_query(query, (limit,))
+
     # ==================== BANS ====================
-    
+
     def get_bans(self) -> List[Dict]:
         """Obtiene lista de bans activos"""
         query = """
             SELECT uuid, username AS name, reason, is_permanent, banned_at
             FROM bans
-            WHERE is_permanent = 1 OR expires_at > NOW()
+            WHERE is_permanent = 1 OR expires_at > datetime('now')
             ORDER BY banned_at DESC
         """
         return self.execute_query(query)
-    
+
     def close(self):
-        """Cierra la conexión"""
-        if self.connection:
-            self.connection.close()
-            logger.info("Database connection closed")
+        """Conexiones por request — nada persistente que cerrar"""
+        logger.info("Database (sqlite): close no-op")
