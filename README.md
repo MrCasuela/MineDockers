@@ -257,6 +257,16 @@ Los backups incluyen mundo + base de datos SQLite (V6). Se guardan en `./backups
 ./scripts/backup.sh
 ```
 
+`backup.sh` (host-side) hace tar directo sin pausar guardado. Para backup **consistente** (mundo congelado: `save-all flush` → `save-off` → tar → `save-on`) usa la API del panel: `POST /api/backups/create` desde la UI Backups.
+
+### Backup automático (cron)
+
+```bash
+crontab -e
+# Backup diario 03:00
+0 3 * * * cd /ruta/a/MineDockers && ./scripts/backup.sh >> /tmp/mc-backup.log 2>&1
+```
+
 Genera `./backups/minecraft_backup_<timestamp>.tar.gz` (mundo + `.db`) y mantiene los últimos 7.
 
 ### Restaurar Backup

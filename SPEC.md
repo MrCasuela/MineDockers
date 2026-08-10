@@ -72,8 +72,8 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 | T25 | x | whitelist: `GET/POST /api/whitelist`, `DELETE /api/whitelist/<uuid>`; RCON whitelist + sync DB; UI sección frontend | V20 |
 | T26 | x | compose: healthchecks web-panel (`curl /health`) + frontend (`wget /`) + `start_period` | - |
 | T27 | x | commit `package-lock.json` (builds reproducibles) | - |
-| T28 | ~ | `scripts/tests/`: tests sqlite/auth/migraciones al repo (desde /tmp); skip si falta flask | V3,V10 |
-| T29 | . | README: cron backup sample (`0 3 * * *`); drop `FLASK_ENV` (deprecado) de compose/.env.example | - |
+| T28 | x | `scripts/tests/`: tests sqlite/auth/migraciones al repo (desde /tmp); skip si falta flask | V3,V10 |
+| T29 | ~ | README: cron backup sample (`0 3 * * *`); drop `FLASK_ENV` (deprecado) de compose/.env.example | - |
 | T30 | . | password: tabla `settings` + `POST /api/settings/password` (current+new, pbkdf2); env bootstrap; UI form Layout | V23 |
 | T31 | . | alertas: `utils/alerting.py` thread poll estado; webhook en down/recover; env `ALERT_WEBHOOK_URL`,`ALERT_INTERVAL` | V24 |
 | T32 | . | README: HTTPS docs-only (Caddyfile sample + CA local + `PANEL_ALLOWED_ORIGINS`) | - |
