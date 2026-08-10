@@ -224,6 +224,28 @@ El panel web está disponible en `http://localhost:8080`. El frontend hace login
 - `GET /api/logs/download` - Descarga logs
 - `POST /api/server/restart` - Reinicio (RCON stop → wait → docker start)
 - `GET /api/bans` - Lista de bans activos
+- `GET /api/audit` - Auditoría de acciones admin
+- `GET /api/whitelist` / `POST` / `DELETE /api/whitelist/<uuid>` - Whitelist (V20)
+- `POST /api/settings/password` - Cambiar contraseña admin (V23)
+
+### HTTPS (opcional)
+
+El panel sirve HTTP plano (LAN homelab). Para HTTPS frontal con Caddy (recomendado para LAN):
+
+```caddyfile
+# Caddyfile — reverse proxy a minecraft-frontend (puerto 3000)
+panel.tu.dominio.local {
+    tls internal            # CA interna: browsers avisarán; importa la CA o usa dominio público
+    reverse_proxy 127.0.0.1:3000
+    header {
+        Strict-Transport-Security "max-age=31536000"
+    }
+}
+```
+
+- Dominio público real + puerto 443 abierto → cambia `tls internal` por certificado automático (Caddy + Let's Encrypt).
+- LAN con IP/self-signed: browsers muestran advertencia — no hay forma de evitarlo sin CA de confianza; `tls internal` ya emite cert firmado por CA local importable.
+- Tras frontal: setea `PANEL_ALLOWED_ORIGINS=https://panel.tu.dominio.local` en `.env` y reinicia `web-panel` (CORS).
 
 ## 🎮 Conectar al Servidor
 
