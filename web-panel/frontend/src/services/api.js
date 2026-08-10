@@ -7,6 +7,34 @@ const api = axios.create({
   timeout: 10000,
 })
 
+// Token JWT en localStorage → header Authorization (V9)
+api.interceptors.request.use((config) => {
+  const token = localStorage.getItem('panel_token')
+  if (token) config.headers.Authorization = `Bearer ${token}`
+  return config
+})
+
+// 401 → limpiar sesión y redirigir a login (V9)
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error.response && error.response.status === 401) {
+      localStorage.removeItem('panel_token')
+      localStorage.removeItem('panel_user')
+      if (window.location.pathname !== '/login') {
+        window.location.href = '/login'
+      }
+    }
+    return Promise.reject(error)
+  }
+)
+
+// Auth endpoints
+export const login = (username, password) =>
+  api.post('/login', { username, password }).then(r => r.data)
+export const logout = () => api.post('/logout').then(r => r.data)
+export const me = () => api.get('/me').then(r => r.data)
+
 // Server endpoints
 export const getServerInfo = () => api.get('/server/info').then(r => r.data)
 export const getServerStatus = () => api.get('/server/status').then(r => r.data)

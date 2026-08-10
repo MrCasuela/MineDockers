@@ -3,6 +3,10 @@ import * as api from '../services/api'
 
 export const useStore = create((set, get) => ({
   // Estado
+  auth: {
+    token: typeof localStorage !== 'undefined' ? localStorage.getItem('panel_token') : null,
+    user: typeof localStorage !== 'undefined' ? localStorage.getItem('panel_user') : null,
+  },
   server: {
     status: 'offline',
     players: 0,
@@ -21,6 +25,26 @@ export const useStore = create((set, get) => ({
   // Acciones
   setError: (error) => set({ error }),
   setLoading: (loading) => set({ loading }),
+
+  // Auth
+  login: async (username, password) => {
+    try {
+      const data = await api.login(username, password)
+      localStorage.setItem('panel_token', data.token)
+      localStorage.setItem('panel_user', data.username)
+      set({ auth: { token: data.token, user: data.username }, error: null })
+    } catch (error) {
+      set({ error: error.response?.data?.error || 'Error de autenticación' })
+      throw error
+    }
+  },
+
+  logout: async () => {
+    try { await api.logout() } catch (e) { /* stateless: ignorar */ }
+    localStorage.removeItem('panel_token')
+    localStorage.removeItem('panel_user')
+    set({ auth: { token: null, user: null } })
+  },
 
   // Inicialización
   initializeStore: async () => {

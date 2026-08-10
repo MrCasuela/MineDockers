@@ -66,8 +66,8 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 | T7 | x | `requirements.txt`: quitar `mysql-connector-python`/`PyMySQL`, +`PyJWT` | V1,V9 |
 | T8 | x | `utils/auth.py` (nuevo): JWT issue/verify, `compare_digest`, lockout, `@require_auth` | V9,V10 |
 | T9 | x | `app.py`: `/api/login`, `/api/me`, decoradores, CORS origins env, warnings secrets | V9,V10,V18,V19 |
-| T10 | ~ | frontend: `Login.jsx`, store auth+localStorage, axios interceptor, route guard, logout en Layout | V9 |
-| T11 | . | `nginx.conf`: X-Frame-Options, nosniff, Referrer-Policy, `/api` no-store | V9 |
+| T10 | x | frontend: `Login.jsx`, store auth+localStorage, axios interceptor, route guard, logout en Layout | V9 |
+| T11 | ~ | `nginx.conf`: X-Frame-Options, nosniff, Referrer-Policy, `/api` no-store | V9 |
 | T12 | . | `minecraft-server/entrypoint.sh`: server.properties siempre regenerado + vars (view-distance, pvp, white-list, motd) | V12 |
 | T13 | . | `minecraft-server/Dockerfile`: `ARG JAVA_XMS=2G`/`JAVA_XMX=4G`, fix `ENV JAVA_XMX=$JAVA_XMS`→`$JAVA_XMX` | V13 |
 | T14 | . | `database.py`: UUID Mojang real (`api.mojang.com`) con fallback uuid4 | V14 |

@@ -1,10 +1,12 @@
 import { useLocation, Link } from 'react-router-dom'
-import { Menu, X, Server, Users, Database, FileText, Settings as SettingsIcon } from 'lucide-react'
+import { Menu, X, Server, Users, Database, FileText, Settings as SettingsIcon, LogOut } from 'lucide-react'
 import { useState } from 'react'
+import { useStore } from '../store/store'
 
 export default function Layout({ children }) {
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const location = useLocation()
+  const { auth, logout } = useStore()
 
   const menuItems = [
     { href: '/', label: 'Dashboard', icon: Server },
@@ -50,13 +52,25 @@ export default function Layout({ children }) {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-700">
+        <div className="p-4 border-t border-slate-700 space-y-2">
           {sidebarOpen && (
             <div className="text-xs text-slate-400 text-center">
               <p>v2.1.0</p>
               <p>Minecraft Panel</p>
             </div>
           )}
+          <div className="flex items-center justify-between gap-2">
+            {sidebarOpen && auth.user && (
+              <span className="text-xs text-slate-300 truncate">{auth.user}</span>
+            )}
+            <button
+              onClick={logout}
+              title="Cerrar sesión"
+              className="p-2 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800 transition-colors"
+            >
+              <LogOut size={18} />
+            </button>
+          </div>
         </div>
       </aside>
 
