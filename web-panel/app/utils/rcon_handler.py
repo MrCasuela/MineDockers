@@ -226,6 +226,22 @@ class RconHandler:
         except Exception as e:
             logger.error(f"Error unbanning player: {e}")
             return f"Error: {e}"
+
+    def whitelist_add(self, player_name: str) -> str:
+        """Añade jugador a whitelist (V20)"""
+        try:
+            return self.execute_command(f'whitelist add {player_name}') or f"{player_name} whitelisted"
+        except Exception as e:
+            logger.error(f"Error whitelisting player: {e}")
+            return f"Error: {e}"
+
+    def whitelist_remove(self, player_name: str) -> str:
+        """Quita jugador de whitelist (V20)"""
+        try:
+            return self.execute_command(f'whitelist remove {player_name}') or f"{player_name} removed from whitelist"
+        except Exception as e:
+            logger.error(f"Error removing whitelist: {e}")
+            return f"Error: {e}"
     
     def close(self):
         """Cierra la conexión RCON"""

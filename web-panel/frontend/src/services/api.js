@@ -86,4 +86,9 @@ export const deleteBackup = (backupId) => api.delete(`/backups/${backupId}/delet
 // Bans endpoints
 export const getBans = () => api.get('/bans').then(r => r.data)
 
+// Whitelist endpoints (V20)
+export const getWhitelist = () => api.get('/whitelist').then(r => r.data)
+export const addWhitelist = (username) => api.post('/whitelist', { username }).then(r => r.data)
+export const removeWhitelist = (uuid) => api.delete(`/whitelist/${uuid}`).then(r => r.data)
+
 export default api

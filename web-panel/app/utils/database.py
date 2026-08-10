@@ -313,6 +313,29 @@ class Database:
             "DELETE FROM bans WHERE uuid = ?", (uuid,)
         )
 
+    # ==================== WHITELIST ====================
+
+    def get_whitelist(self) -> List[Dict]:
+        """Lista whitelist (V20)"""
+        return self.execute_query(
+            "SELECT uuid, username AS name, added_by, added_at FROM whitelist ORDER BY added_at DESC"
+        )
+
+    def add_whitelist(self, uuid: str, username: str, added_by: str = "admin") -> bool:
+        """Inserta whitelist (V20)"""
+        return self.execute_update(
+            "INSERT OR IGNORE INTO whitelist (uuid, username, added_by) VALUES (?, ?, ?)",
+            (uuid, username, added_by),
+        )
+
+    def remove_whitelist(self, uuid: str) -> bool:
+        """Elimina whitelist (V20)"""
+        return self.execute_update("DELETE FROM whitelist WHERE uuid = ?", (uuid,))
+
+    def resolve_uuid(self, name: str) -> str:
+        """UUID real de Mojang con fallback offline uuid4 (V14, V20)"""
+        return self._fetch_mojang_uuid(name) or str(uuid_lib.uuid4())
+
     # ==================== LOGS ====================
 
     def log_audit(self, action: str, detail: str = "", actor: str = "admin") -> bool:

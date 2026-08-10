@@ -1,5 +1,5 @@
 import { useLocation, Link } from 'react-router-dom'
-import { Menu, X, Server, Users, Database, FileText, Settings as SettingsIcon, LogOut } from 'lucide-react'
+import { Menu, X, Server, Users, ShieldCheck, Database, FileText, Settings as SettingsIcon, LogOut } from 'lucide-react'
 import { useState } from 'react'
 import { useStore } from '../store/store'
 
@@ -11,6 +11,7 @@ export default function Layout({ children }) {
   const menuItems = [
     { href: '/', label: 'Dashboard', icon: Server },
     { href: '/players', label: 'Jugadores', icon: Users },
+    { href: '/whitelist', label: 'Whitelist', icon: ShieldCheck },
     { href: '/backups', label: 'Backups', icon: Database },
     { href: '/logs', label: 'Logs', icon: FileText },
     { href: '/settings', label: 'Configuración', icon: SettingsIcon },

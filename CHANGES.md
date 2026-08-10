@@ -40,7 +40,7 @@
 ### Corrección: timestamps de backups mostraban tiempo futuro
 
 - `backup_handler.py`: todos los `datetime.now()` / `datetime.fromtimestamp()` reemplazados por `datetime.utcnow()` / `datetime.utcfromtimestamp()` con sufijo `'Z'` — el browser ahora interpreta los timestamps como UTC en lugar de hora local, evitando que aparezca "en alrededor de 4 horas" en lugar de "hace X minutos"
-
+Mejora
 ### Corrección: compatibilidad difficulty/gamemode para Forge 1.7.10 – latest
 
 - `scripts/entrypoint.sh`: detecta `MC_VERSION` en runtime y convierte automáticamente los valores de `difficulty` y `gamemode`

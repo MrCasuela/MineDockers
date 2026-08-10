@@ -497,6 +497,56 @@ def delete_backup(backup_id):
         return jsonify({'error': str(e)}), 500
 
 
+# ==================== WHITELIST (V20) ====================
+
+@app.route('/api/whitelist', methods=['GET'])
+def get_whitelist():
+    """Lista jugadores en whitelist"""
+    try:
+        return jsonify(db.get_whitelist()), 200
+    except Exception as e:
+        logger.error(f"Error getting whitelist: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/whitelist', methods=['POST'])
+def add_whitelist():
+    """Añade jugador: RCON whitelist add + sync DB (V20)"""
+    try:
+        data = request.get_json(silent=True) or {}
+        username = (data.get('username') or '').strip()
+        if not username:
+            return jsonify({'error': 'username is required'}), 400
+
+        player_uuid = db.resolve_uuid(username)
+        result = rcon.whitelist_add(username)
+        db.add_whitelist(player_uuid, username)
+        _audit("whitelist.add", username)
+        return jsonify({
+            'message': f'{username} added to whitelist',
+            'uuid': player_uuid,
+            'result': result
+        }), 200
+    except Exception as e:
+        logger.error(f"Error adding whitelist: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/whitelist/<uuid>', methods=['DELETE'])
+def remove_whitelist(uuid):
+    """Quita jugador: RCON whitelist remove + sync DB (V20)"""
+    try:
+        row = db.execute_query("SELECT username FROM whitelist WHERE uuid = ?", (uuid,))
+        name = row[0]['username'] if row else 'unknown'
+        result = rcon.whitelist_remove(name)
+        db.remove_whitelist(uuid)
+        _audit("whitelist.remove", name)
+        return jsonify({'message': f'{name} removed from whitelist', 'result': result}), 200
+    except Exception as e:
+        logger.error(f"Error removing whitelist: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
 # ==================== BANS ====================
 
 @app.route('/api/audit', methods=['GET'])

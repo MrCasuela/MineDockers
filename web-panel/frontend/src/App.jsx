@@ -4,6 +4,7 @@ import Layout from './components/Layout'
 import Dashboard from './pages/Dashboard'
 import Players from './pages/Players'
 import Backups from './pages/Backups'
+import Whitelist from './pages/Whitelist'
 import Logs from './pages/Logs'
 import Settings from './pages/Settings'
 import Login from './pages/Login'
@@ -39,6 +40,7 @@ function App() {
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/players" element={<Players />} />
+          <Route path="/whitelist" element={<Whitelist />} />
           <Route path="/backups" element={<Backups />} />
           <Route path="/logs" element={<Logs />} />
           <Route path="/settings" element={<Settings />} />
