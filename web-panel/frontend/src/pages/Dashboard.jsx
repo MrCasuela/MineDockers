@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useStore } from '../store/store'
 import { StatCard, LoadingSpinner, Button } from '../components/Common'
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts'
 import { Power, RotateCw, Activity, Users, Database, Clock, Play } from 'lucide-react'
 
 export default function Dashboard() {
@@ -57,7 +57,6 @@ export default function Dashboard() {
 
   const chartData = [
     { name: 'Jugadores', value: players.length || 0 },
-    { name: 'Max', value: server.maxPlayers || 20 },
   ]
 
   const hasMemory = Number.isFinite(server.memory)
@@ -159,11 +158,24 @@ export default function Dashboard() {
             <BarChart data={chartData}>
               <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
               <XAxis dataKey="name" stroke="#9CA3AF" />
-              <YAxis stroke="#9CA3AF" />
+              <YAxis stroke="#9CA3AF" domain={[0, (dataMax) => Math.max(dataMax + 2, (server.maxPlayers || 20) + 2)]} />
               <Tooltip
                 contentStyle={{ backgroundColor: '#1E293B', border: '1px solid #475569' }}
               />
               <Bar dataKey="value" fill="#3B82F6" />
+              <ReferenceLine
+                y={server.maxPlayers || 20}
+                stroke="#EF4444"
+                strokeDasharray="6 3"
+                strokeWidth={2}
+                label={{
+                  value: `Max: ${server.maxPlayers || 20}`,
+                  position: 'insideTopRight',
+                  fill: '#EF4444',
+                  fontWeight: 'bold',
+                  fontSize: 12,
+                }}
+              />
             </BarChart>
           </ResponsiveContainer>
         </div>
