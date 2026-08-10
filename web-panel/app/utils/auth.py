@@ -3,8 +3,10 @@ Auth handler: JWT stateless, admin único vía .env
 """
 
 import hmac
+import hashlib
 import logging
 import os
+import secrets
 import time
 from functools import wraps
 from typing import Optional
@@ -12,6 +14,25 @@ from typing import Optional
 import jwt
 
 logger = logging.getLogger(__name__)
+
+PBKDF2_ITERATIONS = 100_000
+
+
+def hash_password(password: str) -> str:
+    """Hash pbkdf2-sha256 con salt aleatorio: 'salt:hash' (V23)"""
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), PBKDF2_ITERATIONS)
+    return f"{salt}:{digest.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    """Verifica password contra 'salt:hash' pbkdf2 (V23)"""
+    try:
+        salt, digest = stored.split(":", 1)
+        candidate = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), PBKDF2_ITERATIONS)
+        return hmac.compare_digest(candidate.hex(), digest)
+    except Exception:
+        return False
 
 # Placeholders de contraseñas que deben saltar warning (V18)
 PLACEHOLDER_PASSWORDS = {
@@ -53,11 +74,21 @@ class AuthManager:
 
         # intentos fallidos por cliente: {ip: [timestamps]}
         self._attempts: dict = {}
+        # password hash persistido en DB (settings) — override de env (V23)
+        self._stored_hash: Optional[str] = None
+
+    def load_stored_hash(self, stored_hash: Optional[str]) -> None:
+        """Carga hash persistido (settings de DB); env queda como bootstrap (V23)"""
+        self._stored_hash = stored_hash or None
+
+    def set_password(self, new_password: str) -> None:
+        """Rota password a hash pbkdf2 persistido (V23)"""
+        self._stored_hash = hash_password(new_password)
 
     @property
     def configured(self) -> bool:
-        """Auth usable: requiere secret + password no vacíos"""
-        return bool(self.secret and self.password)
+        """Auth usable: requiere secret + password (env o hash persistido, V23)"""
+        return bool(self.secret and (self._stored_hash or self.password))
 
     def warn_if_placeholder(self) -> None:
         """Log warning si secretos son placeholders (V18)"""
@@ -67,7 +98,9 @@ class AuthManager:
             logger.warning("SECURITY: PANEL_SECRET_KEY es placeholder/vacía — usa una clave aleatoria larga")
 
     def check_password(self, password: str) -> bool:
-        """Comparación timing-safe (V10)"""
+        """Hash persistido si existe (V23); si no, comparación timing-safe con env (V10)"""
+        if self._stored_hash:
+            return verify_password(password, self._stored_hash)
         if not self.password:
             return False
         return hmac.compare_digest(password, self.password)

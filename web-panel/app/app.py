@@ -57,6 +57,9 @@ server_stats = ServerStats(db, rcon)
 backup_handler = BackupHandler(os.getenv('BACKUP_DIR', '/backups'))
 docker_client = DockerClient()
 
+# Password persistido en DB (V23): override de env; env queda como bootstrap
+auth.load_stored_hash(db.get_setting('panel_password_hash'))
+
 
 # ==================== AUTH ====================
 
@@ -127,6 +130,26 @@ def me():
 def logout():
     """JWT stateless: el cliente descarta el token (V9)"""
     return jsonify({'message': 'Sesión cerrada'}), 200
+
+
+@app.route('/api/settings/password', methods=['POST'])
+def change_password():
+    """Cambia password admin: estático en DB (settings, pbkdf2); env = bootstrap (V23)"""
+    data = request.get_json(silent=True) or {}
+    current = data.get('current', '')
+    new_password = data.get('new_password', '')
+
+    if not auth.enabled or not auth.configured:
+        return jsonify({'error': 'Autenticación no configurada'}), 503
+    if len(new_password) < 8:
+        return jsonify({'error': 'La nueva contraseña debe tener al menos 8 caracteres'}), 400
+    if not auth.check_password(current):
+        return jsonify({'error': 'Contraseña actual incorrecta'}), 401
+
+    auth.set_password(new_password)
+    db.set_setting('panel_password_hash', auth._stored_hash)
+    _audit("settings.password_changed", "password rotated")
+    return jsonify({'message': 'Contraseña actualizada. Tokens vigentes siguen válidos hasta expirar.'}), 200
 
 
 # ==================== HEALTH & INFO ====================

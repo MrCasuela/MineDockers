@@ -91,4 +91,8 @@ export const getWhitelist = () => api.get('/whitelist').then(r => r.data)
 export const addWhitelist = (username) => api.post('/whitelist', { username }).then(r => r.data)
 export const removeWhitelist = (uuid) => api.delete(`/whitelist/${uuid}`).then(r => r.data)
 
+// Settings endpoints (V23)
+export const changePassword = (current, new_password) =>
+  api.post('/settings/password', { current, new_password }).then(r => r.data)
+
 export default api

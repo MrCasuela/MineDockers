@@ -111,7 +111,7 @@ Edita el archivo `.env` para personalizar:
 | `PANEL_ALLOWED_ORIGINS` | Orígenes CORS permitidos | localhost:8080 |
 | `DB_PATH` | Ruta SQLite en volumen panel-data | /data/minecraft.db |
 
-> **Seguridad**: sin `PANEL_SECRET_KEY` y `PANEL_ADMIN_PASSWORD` el panel arranca en modo degradado con warnings. Establece ambos.
+> **Seguridad**: sin `PANEL_SECRET_KEY` y `PANEL_ADMIN_PASSWORD` el panel arranca en modo degradado con warnings. Establece ambos. `PANEL_ADMIN_PASSWORD` es bootstrap: tras el primer cambio de contraseña desde el panel (Configuración), el hash persiste en la DB (`settings`) y el env queda como fallback. Los tokens JWT vigentes no se invalidan al cambiar la contraseña (stateless).
 
 ## 🌐 Playit.gg - Exponer Servidor en Internet
 

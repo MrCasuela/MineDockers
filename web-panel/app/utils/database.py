@@ -68,6 +68,11 @@ CREATE TABLE IF NOT EXISTS server_logs (
     FOREIGN KEY (player_id) REFERENCES players(id) ON DELETE SET NULL
 );
 
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_players_uuid ON players(uuid);
 CREATE INDEX IF NOT EXISTS idx_players_username ON players(username);
 CREATE INDEX IF NOT EXISTS idx_server_logs_player ON server_logs(player_id);
@@ -311,6 +316,20 @@ class Database:
         """Desbanea un jugador"""
         return self.execute_update(
             "DELETE FROM bans WHERE uuid = ?", (uuid,)
+        )
+
+    # ==================== SETTINGS (V23) ====================
+
+    def get_setting(self, key: str) -> Optional[str]:
+        """Lee setting por clave (V23)"""
+        rows = self.execute_query("SELECT value FROM settings WHERE key = ?", (key,))
+        return rows[0]['value'] if rows else None
+
+    def set_setting(self, key: str, value: str) -> bool:
+        """Escribe setting (upsert) (V23)"""
+        return self.execute_update(
+            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
         )
 
     # ==================== WHITELIST ====================

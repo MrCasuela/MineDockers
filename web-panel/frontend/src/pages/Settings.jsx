@@ -1,9 +1,9 @@
 import { useState, useEffect } from 'react'
 import { useStore } from '../store/store'
 import { Button } from '../components/Common'
-import { Settings as SettingsIcon, Command } from 'lucide-react'
+import { Settings as SettingsIcon, Command, KeyRound } from 'lucide-react'
 import Modal from '../components/Modal'
-import { getServerInfo } from '../services/api'
+import { getServerInfo, changePassword } from '../services/api'
 
 export default function Settings() {
   const { executeCommand } = useStore()
@@ -11,6 +11,10 @@ export default function Settings() {
   const [commandOutput, setCommandOutput] = useState('')
   const [showOutput, setShowOutput] = useState(false)
   const [serverInfo, setServerInfo] = useState(null)
+  const [pwCurrent, setPwCurrent] = useState('')
+  const [pwNew, setPwNew] = useState('')
+  const [pwMsg, setPwMsg] = useState(null)
+  const [pwBusy, setPwBusy] = useState(false)
 
   useEffect(() => {
     getServerInfo()
@@ -69,8 +73,58 @@ export default function Settings() {
           </div>
           <div>
             <p className="text-slate-400 text-sm">Base de Datos</p>
-            <p className="text-lg font-semibold">MySQL 8.0</p>
+            <p className="text-lg font-semibold">SQLite</p>
           </div>
+        </div>
+      </div>
+
+      {/* Change Password (V23) */}
+      <div className="card">
+        <h2 className="text-xl font-bold mb-4 flex items-center gap-2">
+          <KeyRound size={20} />
+          Cambiar Contraseña
+        </h2>
+        <div className="space-y-3 max-w-md">
+          <div>
+            <label className="block text-sm font-medium mb-2">Contraseña actual</label>
+            <input
+              type="password"
+              value={pwCurrent}
+              onChange={(e) => setPwCurrent(e.target.value)}
+              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-2 text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium mb-2">Nueva contraseña (mín. 8 chars)</label>
+            <input
+              type="password"
+              value={pwNew}
+              onChange={(e) => setPwNew(e.target.value)}
+              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-2 text-white"
+            />
+          </div>
+          <Button
+            disabled={pwBusy || !pwCurrent || pwNew.length < 8}
+            onClick={async () => {
+              setPwBusy(true)
+              setPwMsg(null)
+              try {
+                const res = await changePassword(pwCurrent, pwNew)
+                setPwMsg({ ok: true, text: res.message })
+                setPwCurrent('')
+                setPwNew('')
+              } catch (e) {
+                setPwMsg({ ok: false, text: e?.response?.data?.error || 'Error cambiando contraseña' })
+              } finally {
+                setPwBusy(false)
+              }
+            }}
+          >
+            Cambiar Contraseña
+          </Button>
+          {pwMsg && (
+            <p className={`text-sm ${pwMsg.ok ? 'text-green-400' : 'text-red-400'}`}>{pwMsg.text}</p>
+          )}
         </div>
       </div>
 
