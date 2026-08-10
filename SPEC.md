@@ -70,9 +70,9 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 | T23 | x | migraciones: `schema_migrations` + `user_version` + runner en `_init_db`; `001_baseline` no-op | V21 |
 | T24 | x | backup consistente: RCON `save-all flush` → `save-off` → tar → `save-on` (skip si RCON down); `create_backup(name, rcon=None)` | V6 |
 | T25 | x | whitelist: `GET/POST /api/whitelist`, `DELETE /api/whitelist/<uuid>`; RCON whitelist + sync DB; UI sección frontend | V20 |
-| T26 | ~ | compose: healthchecks web-panel (`curl /health`) + frontend (`wget /`) + `start_period` | - |
-| T27 | . | commit `package-lock.json` (builds reproducibles) | - |
-| T28 | . | `scripts/tests/`: tests sqlite/auth/migraciones al repo (desde /tmp); skip si falta flask | V3,V10 |
+| T26 | x | compose: healthchecks web-panel (`curl /health`) + frontend (`wget /`) + `start_period` | - |
+| T27 | x | commit `package-lock.json` (builds reproducibles) | - |
+| T28 | ~ | `scripts/tests/`: tests sqlite/auth/migraciones al repo (desde /tmp); skip si falta flask | V3,V10 |
 | T29 | . | README: cron backup sample (`0 3 * * *`); drop `FLASK_ENV` (deprecado) de compose/.env.example | - |
 | T30 | . | password: tabla `settings` + `POST /api/settings/password` (current+new, pbkdf2); env bootstrap; UI form Layout | V23 |
 | T31 | . | alertas: `utils/alerting.py` thread poll estado; webhook en down/recover; env `ALERT_WEBHOOK_URL`,`ALERT_INTERVAL` | V24 |
