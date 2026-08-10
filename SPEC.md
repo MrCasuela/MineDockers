@@ -64,10 +64,10 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 
 | id | status | task | cites |
 |----|--------|------|-------|
-| T20 | . | compose: quitar `25575:25575` (RCON solo red interna) | V25 |
-| T21 | . | `app.py`: clamp `delay` restart 5–60 int; clamp `limit` logs 1–1000 (también download); `Retry-After` en 429 | V26 |
-| T22 | . | auditoría: `db.log_audit()` + calls op/deop/kick/ban/unban/command/start/stop/restart/backups + `GET /api/audit` | V22 |
-| T23 | . | migraciones: `schema_migrations` + `user_version` + runner en `_init_db`; `001_baseline` no-op | V21 |
+| T20 | x | compose: quitar `25575:25575` (RCON solo red interna) | V25 |
+| T21 | x | `app.py`: clamp `delay` restart 5–60 int; clamp `limit` logs 1–1000 (también download); `Retry-After` en 429 | V26 |
+| T22 | x | auditoría: `db.log_audit()` + calls op/deop/kick/ban/unban/command/start/stop/restart/backups + `GET /api/audit` | V22 |
+| T23 | ~ | migraciones: `schema_migrations` + `user_version` + runner en `_init_db`; `001_baseline` no-op | V21 |
 | T24 | . | backup consistente: RCON `save-all flush` → `save-off` → tar → `save-on` (skip si RCON down); `create_backup(name, rcon=None)` | V6 |
 | T25 | . | whitelist: `GET/POST /api/whitelist`, `DELETE /api/whitelist/<uuid>`; RCON whitelist + sync DB; UI sección frontend | V20 |
 | T26 | . | compose: healthchecks web-panel (`curl /health`) + frontend (`wget /`) + `start_period` | - |

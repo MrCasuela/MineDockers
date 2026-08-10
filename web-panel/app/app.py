@@ -70,6 +70,18 @@ def _enforce_auth():
     return auth.enforce()
 
 
+def _audit(action: str, detail: str = ""):
+    """Registra acción admin con actor del token (V22)"""
+    try:
+        actor = 'admin'
+        header = request.headers.get('Authorization', '')
+        if header.startswith('Bearer '):
+            actor = auth.verify_token(header[len('Bearer '):]) or 'admin'
+        db.log_audit(action, detail, actor=actor)
+    except Exception as e:
+        logger.error(f"Audit log failed: {e}")
+
+
 @app.route('/api/login', methods=['POST'])
 def login():
     """Autentica admin y emite token JWT (V9, V10)"""
@@ -195,6 +207,7 @@ def start_server():
     """Inicia el servidor (requiere docker-compose)"""
     try:
         container_status = docker_client.start_container()
+        _audit("server.start", f"status={container_status}")
         response = {'message': 'Server start initiated'}
         if container_status:
             response['container'] = container_status
@@ -211,6 +224,7 @@ def stop_server():
         force = request.json.get('force', False) if request.is_json else False
         result = rcon.stop_server(force=force)
         container_status = docker_client.stop_container(timeout=30)
+        _audit("server.stop", f"force={force}")
         response = {
             'message': 'Server stop initiated',
             'result': result,
@@ -236,6 +250,7 @@ def restart_server():
         result = rcon.restart_server(delay=delay)
         time.sleep(delay + 2)
         container_status = docker_client.start_container()
+        _audit("server.restart", f"delay={delay}")
         return jsonify({
             'message': 'Server restart initiated',
             'result': result,
@@ -257,6 +272,7 @@ def execute_command():
             return jsonify({'error': 'command is required'}), 400
         
         result = rcon.execute_command(command)
+        _audit("rcon.command", command)
         return jsonify({'command': command, 'result': result}), 200
     except Exception as e:
         logger.error(f"Error executing command: {e}")
@@ -298,6 +314,7 @@ def op_player(uuid):
             return jsonify({'error': 'Player not found'}), 404
         result = rcon.op_player(player['name'])
         db.set_player_op(uuid, True)
+        _audit("player.op", player['name'])
         return jsonify({'message': f"Player {player['name']} opped", 'result': result}), 200
     except Exception as e:
         logger.error(f"Error opping player: {e}")
@@ -313,6 +330,7 @@ def deop_player(uuid):
             return jsonify({'error': 'Player not found'}), 404
         result = rcon.deop_player(player['name'])
         db.set_player_op(uuid, False)
+        _audit("player.deop", player['name'])
         return jsonify({'message': f"Player {player['name']} deopped", 'result': result}), 200
     except Exception as e:
         logger.error(f"Error deopping player: {e}")
@@ -329,6 +347,7 @@ def kick_player(uuid):
         
         reason = request.json.get('reason', 'Kicked by admin') if request.is_json else 'Kicked by admin'
         result = rcon.kick_player(player['name'], reason)
+        _audit("player.kick", f"{player['name']} ({reason})")
         
         return jsonify({'message': f"Player {player['name']} kicked", 'result': result}), 200
     except Exception as e:
@@ -347,6 +366,7 @@ def ban_player(uuid):
         reason = request.json.get('reason', 'Banned by admin') if request.is_json else 'Banned by admin'
         result = rcon.ban_player(player['name'], reason)
         db.ban_player(uuid, reason)
+        _audit("player.ban", f"{player['name']} ({reason})")
         
         return jsonify({'message': f"Player {player['name']} banned", 'result': result}), 200
     except Exception as e:
@@ -364,6 +384,7 @@ def unban_player(uuid):
         
         result = rcon.unban_player(player['name'])
         db.unban_player(uuid)
+        _audit("player.unban", player['name'])
         
         return jsonify({'message': f"Player {player['name']} unbanned", 'result': result}), 200
     except Exception as e:
@@ -426,6 +447,7 @@ def create_backup():
     try:
         name = request.json.get('name', None) if request.is_json else None
         result = backup_handler.create_backup(name=name)
+        _audit("backup.create", result.get('filename', '') if result else '')
 
         if not result:
             return jsonify({'error': 'Backup creation failed'}), 500
@@ -452,6 +474,7 @@ def restore_backup(backup_id):
 
         force = request.json.get('force', False) if request.is_json else False
         result = backup_handler.restore_backup(backup_id, force=force)
+        _audit("backup.restore", backup_id)
 
         return jsonify({
             'message': 'Backup restore initiated',
@@ -467,6 +490,7 @@ def delete_backup(backup_id):
     """Elimina un backup específico"""
     try:
         result = backup_handler.delete_backup(backup_id)
+        _audit("backup.delete", backup_id)
         return jsonify({'message': 'Backup deleted', 'result': result}), 200
     except Exception as e:
         logger.error(f"Error deleting backup: {e}")
@@ -474,6 +498,17 @@ def delete_backup(backup_id):
 
 
 # ==================== BANS ====================
+
+@app.route('/api/audit', methods=['GET'])
+def get_audit():
+    """Lista acciones administrativas registradas (V22)"""
+    try:
+        limit = max(1, min(request.args.get('limit', 100, type=int) or 100, 500))
+        return jsonify(db.get_audit_logs(limit=limit)), 200
+    except Exception as e:
+        logger.error(f"Error getting audit log: {e}")
+        return jsonify({'error': str(e)}), 500
+
 
 @app.route('/api/bans', methods=['GET'])
 def get_bans():

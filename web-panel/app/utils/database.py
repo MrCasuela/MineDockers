@@ -281,6 +281,24 @@ class Database:
 
     # ==================== LOGS ====================
 
+    def log_audit(self, action: str, detail: str = "", actor: str = "admin") -> bool:
+        """Registra acción administrativa en server_logs, log_type='audit' (V22)"""
+        return self.execute_update(
+            "INSERT INTO server_logs (log_type, message, created_at) VALUES ('audit', ?, datetime('now'))",
+            (f"[{actor}] {action} {detail}".strip(),)
+        )
+
+    def get_audit_logs(self, limit: int = 100) -> List[Dict]:
+        """Lista acciones administrativas (V22)"""
+        query = """
+            SELECT created_at AS timestamp, message
+            FROM server_logs
+            WHERE log_type = 'audit'
+            ORDER BY created_at DESC
+            LIMIT ?
+        """
+        return self.execute_query(query, (limit,))
+
     def get_logs(self, limit: int = 100, log_type: Optional[str] = None) -> List[Dict]:
         """Obtiene logs del servidor (reservado para futuro ingest)"""
         if log_type:
