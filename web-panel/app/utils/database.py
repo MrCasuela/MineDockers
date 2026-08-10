@@ -76,6 +76,18 @@ CREATE INDEX IF NOT EXISTS idx_bans_uuid ON bans(uuid);
 """
 
 
+# Versionado de migraciones (V21): cada cambio de schema = migration nueva.
+# SCHEMA crea el estado base; _run_migrations avanza user_version.
+def _migration_001_baseline(conn):
+    """Baseline: schema ya creado por SCHEMA; marca versión 1 (V21)"""
+    pass
+
+
+MIGRATIONS = [
+    (1, _migration_001_baseline),
+]
+
+
 class Database:
     """Gestiona conexiones y consultas a SQLite"""
 
@@ -99,17 +111,39 @@ class Database:
             return None
 
     def _init_db(self):
-        """Crea schema si la DB no existe (fresh install sin pasos extra)"""
+        """Crea schema si la DB no existe (fresh install sin pasos extra) + migraciones (V21)"""
         conn = self._connect()
         if not conn:
             return
         try:
             conn.executescript(SCHEMA)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT DEFAULT (datetime('now'))
+                )
+            """)
             conn.commit()
+            self._run_migrations(conn)
         except Exception as e:
             logger.error(f"Schema init failed: {e}")
         finally:
             conn.close()
+
+    def _run_migrations(self, conn) -> None:
+        """Aplica migraciones pendientes en orden; avanza PRAGMA user_version (V21)"""
+        try:
+            applied = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
+            for version, fn in MIGRATIONS:
+                if version in applied:
+                    continue
+                fn(conn)
+                conn.execute("INSERT INTO schema_migrations (version) VALUES (?)", (version,))
+                conn.commit()
+            conn.execute(f"PRAGMA user_version = {len(MIGRATIONS)}")
+            conn.commit()
+        except Exception as e:
+            logger.error(f"Migration run failed: {e}")
 
     def is_connected(self) -> bool:
         """Archivo existe + PRAGMA integrity_check ok (V7)"""
