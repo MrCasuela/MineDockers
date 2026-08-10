@@ -87,6 +87,12 @@ services:
       - minecraft-world:/minecraft/server/world
     security_opt:
       - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
     networks:
       - minecraft-network
     restart: unless-stopped
@@ -106,6 +112,12 @@ services:
       - "3000:3000"
     depends_on:
       - web-panel
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/", ">", "/dev/null"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
     networks:
       - minecraft-network
     restart: unless-stopped
