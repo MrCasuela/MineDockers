@@ -31,8 +31,8 @@ echo ""
 echo "⏹️  Deteniendo servidor..."
 docker compose stop minecraft
 
-echo "🔄 Restaurando datos..."
-cat "$BACKUP_FILE" | docker compose exec -T minecraft tar xzf - -C /
+echo "🔄 Restaurando datos (mundo + DB)..."
+cat "$BACKUP_FILE" | docker compose exec -T web-panel tar xzf - -C /
 
 echo "🚀 Reiniciando servidor..."
 docker compose start minecraft

@@ -18,9 +18,17 @@ class BackupHandler:
     def __init__(self, backup_dir: str):
         self.backup_dir = backup_dir
         self.server_dir = "/minecraft/server/world"  # Ruta del mundo en Docker
+        self.db_file = "/data/minecraft.db"          # Ruta de la DB SQLite (V6)
         
         # Crear directorio si no existe
         os.makedirs(self.backup_dir, exist_ok=True)
+
+    def _backup_sources(self) -> str:
+        """Fuentes del backup: mundo + DB (si existe) (V6)"""
+        sources = "minecraft/server/world"
+        if os.path.exists(self.db_file):
+            sources += " data/minecraft.db"
+        return sources
     
     def list_backups(self) -> List[Dict[str, Any]]:
         """Lista todos los backups disponibles"""
@@ -54,11 +62,10 @@ class BackupHandler:
             
             filepath = os.path.join(self.backup_dir, name)
             
-            # Crear backup comprimido
+            # Crear backup comprimido (mundo + DB) (V6)
             logger.info(f"Creating backup: {name}")
             
-            # Usar tar para comprimir
-            cmd = f"cd {os.path.dirname(self.server_dir)} && tar -czf {filepath} {os.path.basename(self.server_dir)}"
+            cmd = f"tar -czf {filepath} -C / {self._backup_sources()}"
             result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
             
             if result.returncode != 0:
@@ -96,11 +103,11 @@ class BackupHandler:
             # Crear respaldo de seguridad del mundo actual
             if os.path.exists(self.server_dir):
                 safety_backup = os.path.join(self.backup_dir, f"pre-restore-{datetime.now().strftime('%Y%m%d-%H%M%S')}.tar.gz")
-                cmd = f"cd {os.path.dirname(self.server_dir)} && tar -czf {safety_backup} {os.path.basename(self.server_dir)}"
+                cmd = f"tar -czf {safety_backup} -C / {self._backup_sources()}"
                 subprocess.run(cmd, shell=True)
             
-            # Restaurar backup
-            cmd = f"cd {os.path.dirname(self.server_dir)} && tar -xzf {filepath}"
+            # Restaurar backup (absoluto desde /)
+            cmd = f"tar -xzf {filepath} -C /"
             result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
             
             if result.returncode != 0:
