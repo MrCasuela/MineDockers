@@ -79,17 +79,26 @@ export const downloadLogs = () =>
 export const getBackups = () => api.get('/backups').then(r => r.data)
 export const createBackup = (name = null) =>
   api.post('/backups/create', { name }, { timeout: 300000 }).then(r => r.data)
-export const restoreBackup = (backupId, force = false) =>
-  api.post(`/backups/${backupId}/restore`, { force }, { timeout: 300000 }).then(r => r.data)
-export const deleteBackup = (backupId) => api.delete(`/backups/${backupId}/delete`).then(r => r.data)
+// restart=true: detiene el servidor, restaura y lo vuelve a encender (V30)
+export const restoreBackup = (backupId, restart = false) =>
+  api.post(`/backups/${encodeURIComponent(backupId)}/restore`, { restart }, { timeout: 600000 }).then(r => r.data)
+export const deleteBackup = (backupId) => api.delete(`/backups/${encodeURIComponent(backupId)}/delete`).then(r => r.data)
 
 // Bans endpoints
-export const getBans = () => api.get('/bans').then(r => r.data)
+// source: 'minecraft' (sincronizado con banned-players.json) | 'panel-cache' (V33)
+export const getBans = () => api.get('/bans').then(r => ({
+  bans: r.data,
+  source: r.headers['x-bans-source'] || 'panel-cache',
+}))
 
 // Whitelist endpoints (V20)
 export const getWhitelist = () => api.get('/whitelist').then(r => r.data)
 export const addWhitelist = (username) => api.post('/whitelist', { username }).then(r => r.data)
 export const removeWhitelist = (uuid) => api.delete(`/whitelist/${uuid}`).then(r => r.data)
+
+// Red / Duck DNS (V31)
+export const getNetwork = () => api.get('/network').then(r => r.data)
+export const checkNetwork = () => api.post('/network/check', null, { timeout: 20000 }).then(r => r.data)
 
 // Settings endpoints (V23)
 export const changePassword = (current, new_password) =>

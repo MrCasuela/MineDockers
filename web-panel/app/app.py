@@ -14,12 +14,14 @@ from dotenv import load_dotenv
 # Importar módulos personalizados
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from utils.database import Database
-from utils.rcon_handler import RconHandler
+from utils.rcon_handler import RconHandler, classify_response, sanitize_reason
 from utils.server_stats import ServerStats
 from utils.backup_handler import BackupHandler
 from utils.docker_client import DockerClient
 from utils.auth import AuthManager, is_placeholder
 from utils.alerting import AlertManager
+from utils.network import NetworkInfo
+from utils.ban_sync import BanSync
 
 # Configuración
 load_dotenv()
@@ -43,6 +45,8 @@ auth.warn_if_placeholder()
 # Inicializar módulos
 db = Database(
     db_path=os.getenv('DB_PATH', '/data/minecraft.db'),
+    # Mismo valor que el servidor: false = no premium → UUIDs offline (V34)
+    online_mode=os.getenv('ONLINE_MODE', 'true').strip().lower() != 'false',
 )
 
 rcon = RconHandler(
@@ -57,6 +61,9 @@ if is_placeholder(rcon.password):
 server_stats = ServerStats(db, rcon)
 backup_handler = BackupHandler(os.getenv('BACKUP_DIR', '/backups'))
 docker_client = DockerClient()
+network = NetworkInfo(os.getenv('DUCKDNS_SUBDOMAIN', ''), docker_client)
+# Bans espejo de banned-players.json de Minecraft (V33)
+ban_sync = BanSync(db, docker_client)
 
 # Password persistido en DB (V23): override de env; env queda como bootstrap
 auth.load_stored_hash(db.get_setting('panel_password_hash'))
@@ -306,6 +313,9 @@ def execute_command():
         
         result = rcon.execute_command(command)
         _audit("rcon.command", command)
+        # ban/pardon desde la consola del panel: reflejar de inmediato, sin esperar TTL (V33)
+        if command.strip().lstrip('/').split(' ', 1)[0].lower() in ('ban', 'pardon'):
+            ban_sync.sync(force=True)
         return jsonify({'command': command, 'result': result}), 200
     except Exception as e:
         logger.error(f"Error executing command: {e}")
@@ -318,6 +328,7 @@ def execute_command():
 def get_players():
     """Lista todos los jugadores con estadísticas"""
     try:
+        ban_sync.sync()  # flag `banned` refleja Minecraft (V33, TTL)
         players = db.get_all_players()
         return jsonify(players), 200
     except Exception as e:
@@ -329,6 +340,7 @@ def get_players():
 def get_player(uuid):
     """Obtiene detalles de un jugador específico"""
     try:
+        ban_sync.sync()
         player = db.get_player(uuid)
         if not player:
             return jsonify({'error': 'Player not found'}), 404
@@ -370,19 +382,30 @@ def deop_player(uuid):
         return jsonify({'error': str(e)}), 500
 
 
+# kick/ban/unban (V32): éxito solo si Minecraft confirma; DB solo se toca si se aplicó
+_RCON_STATUS_HTTP = {'unavailable': 503, 'rejected': 409}
+
+
+def _reason(default: str) -> str:
+    data = request.get_json(silent=True) or {}
+    return sanitize_reason(data.get('reason') or '') or default
+
+
 @app.route('/api/players/<uuid>/kick', methods=['POST'])
 def kick_player(uuid):
-    """Expulsa a un jugador del servidor"""
+    """Expulsa a un jugador conectado"""
     try:
         player = db.get_player(uuid)
         if not player:
             return jsonify({'error': 'Player not found'}), 404
-        
-        reason = request.json.get('reason', 'Kicked by admin') if request.is_json else 'Kicked by admin'
-        result = rcon.kick_player(player['name'], reason)
-        _audit("player.kick", f"{player['name']} ({reason})")
-        
-        return jsonify({'message': f"Player {player['name']} kicked", 'result': result}), 200
+
+        reason = _reason('Kicked by admin')
+        status, msg = classify_response('kick', rcon.kick_player(player['name'], reason))
+        _audit("player.kick", f"{player['name']} ({reason}) -> {status}")
+        if status not in ('ok', 'noop'):
+            return jsonify({'error': msg, 'status': status}), _RCON_STATUS_HTTP[status]
+
+        return jsonify({'message': f"{player['name']} expulsado", 'result': msg}), 200
     except Exception as e:
         logger.error(f"Error kicking player: {e}")
         return jsonify({'error': str(e)}), 500
@@ -390,18 +413,22 @@ def kick_player(uuid):
 
 @app.route('/api/players/<uuid>/ban', methods=['POST'])
 def ban_player(uuid):
-    """Banea a un jugador"""
+    """Banea a un jugador (Minecraft primero; DB solo si se aplicó)"""
     try:
         player = db.get_player(uuid)
         if not player:
             return jsonify({'error': 'Player not found'}), 404
-        
-        reason = request.json.get('reason', 'Banned by admin') if request.is_json else 'Banned by admin'
-        result = rcon.ban_player(player['name'], reason)
-        db.ban_player(uuid, reason)
-        _audit("player.ban", f"{player['name']} ({reason})")
-        
-        return jsonify({'message': f"Player {player['name']} banned", 'result': result}), 200
+
+        reason = _reason('Banned by admin')
+        status, msg = classify_response('ban', rcon.ban_player(player['name'], reason))
+        _audit("player.ban", f"{player['name']} ({reason}) -> {status}")
+        if status not in ('ok', 'noop'):
+            return jsonify({'error': msg, 'status': status}), _RCON_STATUS_HTTP[status]
+
+        # Espejo desde Minecraft; si no se puede leer el archivo, registro local (V33)
+        if not ban_sync.sync(force=True):
+            db.ban_player(uuid, reason, overwrite=(status == 'ok'))
+        return jsonify({'message': f"{player['name']} baneado", 'result': msg}), 200
     except Exception as e:
         logger.error(f"Error banning player: {e}")
         return jsonify({'error': str(e)}), 500
@@ -409,17 +436,20 @@ def ban_player(uuid):
 
 @app.route('/api/players/<uuid>/unban', methods=['POST'])
 def unban_player(uuid):
-    """Desbanea a un jugador"""
+    """Desbanea a un jugador (pardon; 'no estaba baneado' también limpia la DB)"""
     try:
-        player = db.get_player(uuid)
+        player = db.get_player(uuid) or db.get_ban(uuid)
         if not player:
             return jsonify({'error': 'Player not found'}), 404
-        
-        result = rcon.unban_player(player['name'])
-        db.unban_player(uuid)
-        _audit("player.unban", player['name'])
-        
-        return jsonify({'message': f"Player {player['name']} unbanned", 'result': result}), 200
+
+        status, msg = classify_response('pardon', rcon.unban_player(player['name']))
+        _audit("player.unban", f"{player['name']} -> {status}")
+        if status not in ('ok', 'noop'):
+            return jsonify({'error': msg, 'status': status}), _RCON_STATUS_HTTP[status]
+
+        if not ban_sync.sync(force=True):
+            db.unban_player(uuid)
+        return jsonify({'message': f"{player['name']} desbaneado", 'result': msg}), 200
     except Exception as e:
         logger.error(f"Error unbanning player: {e}")
         return jsonify({'error': str(e)}), 500
@@ -496,21 +526,39 @@ def create_backup():
 
 @app.route('/api/backups/<backup_id>/restore', methods=['POST'])
 def restore_backup(backup_id):
-    """Restaura un backup específico. Requiere que el servidor esté detenido."""
+    """Restaura un backup (V30). Servidor detenido, o `restart: true` para
+    detener → restaurar → volver a encender en un solo paso."""
     try:
-        # Bloquear restore si el servidor está corriendo
-        if docker_client.is_container_running():
+        restart = bool(request.json.get('restart', False)) if request.is_json else False
+        was_running = docker_client.is_container_running()
+
+        if was_running and not restart:
             return jsonify({
                 'error': 'El servidor debe estar detenido antes de restaurar un backup.',
                 'server_running': True
             }), 409
 
-        force = request.json.get('force', False) if request.is_json else False
-        result = backup_handler.restore_backup(backup_id, force=force)
-        _audit("backup.restore", backup_id)
+        if was_running:
+            # Apagado limpio por RCON `stop` (guarda el mundo); SIGTERM no llega a java
+            # porque run.sh de Forge no hace exec (B3). docker stop queda de respaldo.
+            if rcon.is_connected():
+                rcon.stop_server(force=True)
+            docker_client.stop_container(timeout=60)
+            if docker_client.is_container_running():
+                return jsonify({'error': 'No se pudo detener el servidor'}), 500
+
+        result = backup_handler.restore_backup(backup_id, db=db)
+        _audit("backup.restore", f"{backup_id} ok={result.get('success')}")
+
+        if not result.get('success'):
+            code = result.pop('code', 500)
+            return jsonify({'error': result.get('error', 'Restore failed'), 'result': result}), code
+
+        if was_running:
+            result['container'] = docker_client.start_container()
 
         return jsonify({
-            'message': 'Backup restore initiated',
+            'message': 'Backup restaurado',
             'result': result
         }), 200
     except Exception as e:
@@ -524,10 +572,34 @@ def delete_backup(backup_id):
     try:
         result = backup_handler.delete_backup(backup_id)
         _audit("backup.delete", backup_id)
+        if not result.get('success'):
+            return jsonify({'error': result.get('error', 'Delete failed')}), 400
         return jsonify({'message': 'Backup deleted', 'result': result}), 200
     except Exception as e:
         logger.error(f"Error deleting backup: {e}")
         return jsonify({'error': str(e)}), 500
+
+
+# ==================== RED / DUCK DNS (V31) ====================
+
+@app.route('/api/network', methods=['GET'])
+def get_network():
+    """Dominio Duck DNS, IP resuelta vs IP pública, estado del actualizador"""
+    try:
+        return jsonify(network.status()), 200
+    except Exception as e:
+        logger.error(f"Error getting network status: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/network/check', methods=['POST'])
+def check_network():
+    """Prueba de alcance desde internet (mcsrvstat), bajo demanda"""
+    try:
+        return jsonify(network.check()), 200
+    except Exception as e:
+        logger.error(f"Error checking external reachability: {e}")
+        return jsonify({'error': 'No se pudo consultar el servicio externo de prueba'}), 502
 
 
 # ==================== WHITELIST (V20) ====================
@@ -597,8 +669,11 @@ def get_audit():
 def get_bans():
     """Lista de bans activos"""
     try:
-        bans = db.get_bans()
-        return jsonify(bans), 200
+        ban_sync.sync()
+        resp = jsonify(db.get_bans())
+        # 'minecraft' = recién sincronizado; 'panel-cache' = no se pudo leer el servidor (V33)
+        resp.headers['X-Bans-Source'] = ban_sync.source
+        return resp, 200
     except Exception as e:
         logger.error(f"Error getting bans: {e}")
         return jsonify({'error': str(e)}), 500

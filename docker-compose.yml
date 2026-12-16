@@ -79,6 +79,8 @@ services:
       ALERT_WEBHOOK_URL: "${ALERT_WEBHOOK_URL:-}"
       ALERT_INTERVAL: "${ALERT_INTERVAL:-60}"
       ALERT_TITLE: "${ALERT_TITLE:-MC Panel}"
+      DUCKDNS_SUBDOMAIN: "${DUCKDNS_SUBDOMAIN:-}"  # tarjeta acceso público (V31)
+      ONLINE_MODE: "${ONLINE_MODE:-true}"  # UUIDs premium vs offline, igual que minecraft (V34)
     depends_on:
       - minecraft
     volumes:

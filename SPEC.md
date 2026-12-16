@@ -62,6 +62,51 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 - V27 — RCON: lectura de respuesta byte-exacta (loop `recv` hasta `response_length`); tamaño inválido (>16KB) → reset conexión, nunca parsear basura.
 - V28 — nombres de jugador validados `^\w{1,16}$` antes de entrar a `players`; salida de comandos (tps/etc.) jamás se registra como jugador.
 - V29 — Duck DNS opt-in (`COMPOSE_PROFILES=duckdns`); sin profile `compose config --services` no lista `duckdns`. Token solo en `.env` (gitignored). Port forward documentado SOLO 25565/TCP; 8080/3000 nunca expuestos a WAN. playit.gg queda como respaldo CGNAT.
+- V30 — restore: ids validados (`^[A-Za-z0-9][\w.-]*\.tar\.gz$`, sin traversal); tar solo con `minecraft/server/world/**` + `data/minecraft.db` (sin links/abs/`..`); `pre-restore-*` obligatorio o aborta; mundo reemplazado completo (no merge); DB vía sqlite backup API conservando `settings`; extracción temporal fuera de bind mounts; fallo → 4xx/5xx (nunca 200); server online solo con `restart:true` (RCON stop → restore → start). Nombres de backup saneados; tar sin `shell=True`.
+- V31 — tarjeta acceso público: `GET /api/network` (dominio, IP DNS vs IP pública cache 5 min, estado contenedor duckdns); `POST /api/network/check` bajo demanda vía mcsrvstat (cache 60s). Sin `DUCKDNS_SUBDOMAIN` válido → `configured:false`.
+- V32 — kick/ban/unban: éxito SOLO si Minecraft confirma (`classify_response`: ok/noop → 200; rechazado → 409; RCON caído → 503); DB `bans` solo se escribe si el ban se aplicó; re-ban (noop) conserva razón original; un ban por uuid (`ux_bans_uuid`, migración 002 deduplica); razón sin caracteres de control, ≤200; UI: expulsar solo online, badge BANEADO, sección Baneados con desbanear.
+- V33 — bans: `banned-players.json` de Minecraft = fuente de verdad. Leído vía Docker `get_archive` (sin exec; sirve con MC detenido); `bans` = espejo reemplazado en una transacción. Sync TTL 10s en GET players/bans; forzado tras ban/unban del panel y tras comando de consola `ban`/`pardon`. Lectura fallida / JSON inválido → conserva cache y `X-Bans-Source: panel-cache` (UI avisa). Flag `banned` por uuid O nombre, solo bans activos (permanentes o no vencidos).
+- V34 — no premium: panel recibe `ONLINE_MODE` (mismo `.env` que minecraft). Offline → UUID = `nameUUIDFromBytes("OfflinePlayer:"+nombre)` (verificado contra Java del contenedor), sin llamar a Mojang; nombres sensibles a mayúsculas (`Steve` ≠ `steve`); flag `banned` por uuid o nombre EXACTO; al arrancar en offline se re-key players/whitelist con UUID offline (omite choques). Online → Mojang como antes. Panel y minecraft deben correr con el mismo valor (recrear ambos al cambiarlo).
+
+## §T v2.7 — jugadores no premium (offline-mode)
+
+| id | st | task | V |
+|----|----|------|---|
+| T54 | x | `database`: `offline_uuid`, `Database(online_mode)`, `resolve_uuid` por modo, `sync_online_players` usa `resolve_uuid`, `_rekey_offline`, match nombre exacto | V34,V14,V20 |
+| T55 | x | `app.py` + compose: `ONLINE_MODE` al web-panel | V34 |
+| T56 | x | tests `TestOfflineMode` (4, valores Java reales) + ajuste `TestBanSync` mayúsculas; verify en contenedor | V34 |
+
+## §T v2.6 — bans sincronizados con Minecraft
+
+| id | st | task | V |
+|----|----|------|---|
+| T49 | x | `DockerClient.read_file` (get_archive) + `utils/ban_sync.py` (`parse_banned_players`, `BanSync` TTL/force) | V33 |
+| T50 | x | `Database.replace_bans` (transacción), `get_bans` +`banned_by`/`expires_at`, flag `banned` activo por uuid/nombre | V33 |
+| T51 | x | `app.py`: sync en GET players/player/bans (+header `X-Bans-Source`), force tras ban/unban y comando `ban`/`pardon`; fallback DB local si sync falla | V33,V32 |
+| T52 | x | frontend: indicador sincronizado / aviso cache, autor del ban, vencimiento de temporales | V33 |
+| T53 | x | tests `TestBanSync` (4) + verify live (ban/pardon consola visibles al instante; desbanear desde panel jugador nunca conectado) | V33 |
+
+## §T v2.5 — expulsar/banear/desbanear fiables
+
+| id | st | task | V |
+|----|----|------|---|
+| T44 | x | `rcon_handler`: `classify_response` (textos reales verificados vía RCON) + `sanitize_reason`; kick/ban/pardon devuelven respuesta cruda | V32 |
+| T45 | x | `database`: migración 002 (dedupe + UNIQUE uuid), `ban_player` upsert/`overwrite`, `get_ban`, flag `banned` en players | V32,V21 |
+| T46 | x | `app.py`: endpoints kick/ban/unban con códigos reales; DB solo tras confirmación | V32 |
+| T47 | x | frontend: `Players.jsx` (kick solo online, BANEADO, desbanear, sección Baneados, error en modal); store propaga errores; fix `is_op` 0 renderizado | V32 |
+| T48 | x | tests `TestKickBan` (4) + verify live (kick offline 409, ban/re-ban/unban/re-unban 200, 1 fila) | V32 |
+
+## §T v2.4 — restore desde panel + Duck DNS en panel
+
+| id | st | task | V |
+|----|----|------|---|
+| T37 | x | `backup_handler`: `_safe_name`/`_resolve`, validación miembros tar, pre-restore obligatorio, clear+copytree mundo, tar sin shell | V30 |
+| T38 | x | `Database.restore_from`: sqlite backup API + conservar `settings` + re-`_init_db` | V30 |
+| T39 | x | `app.py` restore: `restart` (RCON stop → docker stop → restore → start), códigos HTTP reales; delete 400 en error | V30 |
+| T40 | x | `utils/network.py` + `/api/network`, `/api/network/check`; `DockerClient.get_container_status`; compose `DUCKDNS_SUBDOMAIN` en web-panel | V31 |
+| T41 | x | frontend: `PublicAccess.jsx` en Dashboard; Backups restore con checkbox restart + estado; `Modal confirmDisabled` | V30,V31 |
+| T42 | x | tests: `TestBackupRestore` (5) + `TestNetwork` | V30,V31 |
+| T43 | x | verify live: restore restart=true end-to-end (30s, stop limpio RCON, mundo reemplazado, MC vuelve) | V30 |
 
 ## §T v2.3 — acceso remoto Duck DNS
 
@@ -120,3 +165,4 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 |----|------|-------|-----|
 | B1 | 2026-08-10 | `user:appuser`+`group_add` hardcoded rompe volúmenes root-owned; gid docker varía por host | entrypoint root: chown vols + gid socket auto-detect + `setpriv` drop |
 | B2 | 2026-08-10 | `socket.recv` parcial deja resto en buffer; texto de `forge tps` se parsea como jugador y entra a `players` | V27,V28 |
+| B3 | 2026-12-16 | Docker Desktop: restore extraía tar a temp en `/backups` (bind mount virtiofs) → hilo en I/O ininterrumpible en la VM, PID1 panel zombie, `docker exec/top/restart` colgados. Además `docker stop` mata MC con 137: `run.sh` de Forge no hace `exec` java, SIGTERM no llega | temp en `/tmp` del contenedor; restore apaga MC por RCON `stop` antes de `docker stop`; `up --build` sin `--no-deps` recrea `minecraft` (dep) |

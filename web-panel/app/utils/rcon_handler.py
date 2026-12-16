@@ -6,9 +6,46 @@ import socket
 import struct
 import logging
 import re
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Tuple
 
 logger = logging.getLogger(__name__)
+
+
+def sanitize_reason(reason: str, limit: int = 200) -> str:
+    """Razón de kick/ban: sin caracteres de control, longitud acotada (V32)"""
+    return re.sub(r'[\x00-\x1f\x7f]+', ' ', reason or '').strip()[:limit]
+
+
+# Respuestas de Minecraft 1.20 (verificadas en vivo vía RCON) → resultado (V32)
+#   ok:          la acción se aplicó
+#   noop:        ya estaba en ese estado (idempotente: tratar como éxito)
+#   rejected:    Minecraft la rechazó (jugador offline / inexistente)
+#   unavailable: RCON no respondió
+_RESPONSES = {
+    'kick':   {'ok': ('kicked ',), 'noop': (),
+               'rejected': {'no player was found': 'El jugador no está conectado'}},
+    'ban':    {'ok': ('banned ',), 'noop': ('already banned',),
+               'rejected': {'does not exist': 'Minecraft no reconoce ese jugador'}},
+    'pardon': {'ok': ('unbanned ',), 'noop': ("isn't banned",),
+               'rejected': {}},
+}
+
+
+def classify_response(action: str, response: Optional[str]) -> Tuple[str, str]:
+    """Clasifica la respuesta RCON de kick/ban/pardon → (estado, mensaje)"""
+    if response is None:
+        return 'unavailable', 'RCON no disponible (¿servidor apagado?)'
+    text = response.strip()
+    low = text.lower()
+    rules = _RESPONSES[action]
+    if any(low.startswith(p) for p in rules['ok']):
+        return 'ok', text
+    if any(m in low for m in rules['noop']):
+        return 'noop', text
+    for marker, msg in rules['rejected'].items():
+        if marker in low:
+            return 'rejected', msg
+    return 'rejected', text or 'Respuesta vacía del servidor'
 
 # Nombres de jugador válidos (MC): 1-16 chars alfanuméricos/underscore (V28)
 PLAYER_NAME_RE = re.compile(r"^\w{1,16}$")
@@ -214,23 +251,15 @@ class RconHandler:
             logger.error(f"Error restarting server: {e}")
             return f"Error: {e}"
     
-    def kick_player(self, player_name: str, reason: str = "Kicked by admin") -> str:
+    # kick/ban/pardon devuelven la respuesta cruda de Minecraft (None si RCON falla);
+    # interpretar con classify_response() — nunca asumir éxito (V32)
+    def kick_player(self, player_name: str, reason: str = "Kicked by admin") -> Optional[str]:
         """Expulsa a un jugador"""
-        try:
-            command = f'kick {player_name} {reason}'
-            return self.execute_command(command) or f"{player_name} kicked"
-        except Exception as e:
-            logger.error(f"Error kicking player: {e}")
-            return f"Error: {e}"
-    
-    def ban_player(self, player_name: str, reason: str = "Banned by admin") -> str:
+        return self.execute_command(f'kick {player_name} {sanitize_reason(reason)}')
+
+    def ban_player(self, player_name: str, reason: str = "Banned by admin") -> Optional[str]:
         """Banea a un jugador"""
-        try:
-            command = f'ban {player_name} {reason}'
-            return self.execute_command(command) or f"{player_name} banned"
-        except Exception as e:
-            logger.error(f"Error banning player: {e}")
-            return f"Error: {e}"
+        return self.execute_command(f'ban {player_name} {sanitize_reason(reason)}')
     
     def op_player(self, player_name: str) -> str:
         """Da permisos de operador a un jugador"""
@@ -248,14 +277,9 @@ class RconHandler:
             logger.error(f"Error deopping player: {e}")
             return f"Error: {e}"
 
-    def unban_player(self, player_name: str) -> str:
+    def unban_player(self, player_name: str) -> Optional[str]:
         """Desbanea a un jugador"""
-        try:
-            command = f'pardon {player_name}'
-            return self.execute_command(command) or f"{player_name} unbanned"
-        except Exception as e:
-            logger.error(f"Error unbanning player: {e}")
-            return f"Error: {e}"
+        return self.execute_command(f'pardon {player_name}')
 
     def whitelist_add(self, player_name: str) -> str:
         """Añade jugador a whitelist (V20)"""

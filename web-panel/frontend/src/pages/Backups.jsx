@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useStore } from '../store/store'
 import { Button, LoadingSpinner, EmptyState, TimeAgo } from '../components/Common'
 import Modal from '../components/Modal'
-import { Database, Trash2, Upload, Plus, AlertTriangle } from 'lucide-react'
+import { Database, Trash2, Upload, Plus, AlertTriangle, CheckCircle } from 'lucide-react'
 
 export default function Backups() {
   const { backups, server, loading, fetchBackups, createBackup, restoreBackup, deleteBackup } = useStore()
@@ -11,6 +11,9 @@ export default function Backups() {
   const [action, setAction] = useState(null)
   const [backupName, setBackupName] = useState('')
   const [restoreError, setRestoreError] = useState(null)
+  const [restoreRestart, setRestoreRestart] = useState(false)
+  const [restoring, setRestoring] = useState(false)
+  const [restoreDone, setRestoreDone] = useState(null)
 
   const serverOnline = server?.status === 'online'
 
@@ -27,20 +30,26 @@ export default function Backups() {
   }
 
   const handleRestoreConfirm = async () => {
-    if (!selectedBackup) return
+    if (!selectedBackup || restoring) return
     setRestoreError(null)
+    setRestoring(true)
     try {
-      await restoreBackup(selectedBackup.id)
+      const data = await restoreBackup(selectedBackup.id, serverOnline && restoreRestart)
+      setRestoreDone({ name: selectedBackup.name, safety: data?.result?.safety_backup })
       setModalOpen(false)
     } catch (err) {
       const msg = err?.response?.data?.error || 'Error al restaurar el backup'
       setRestoreError(msg)
+    } finally {
+      setRestoring(false)
     }
   }
 
   const handleOpenRestore = (backup) => {
     setSelectedBackup(backup)
     setRestoreError(null)
+    setRestoreRestart(false)
+    setRestoreDone(null)
     setAction('restore')
     setModalOpen(true)
   }
@@ -78,17 +87,39 @@ export default function Backups() {
       <Modal
         isOpen={modalOpen && action === 'restore'}
         title={`Restaurar ${selectedBackup?.name}`}
-        onClose={() => { setModalOpen(false); setRestoreError(null) }}
+        onClose={() => { if (!restoring) { setModalOpen(false); setRestoreError(null) } }}
         onConfirm={handleRestoreConfirm}
-        confirmText="Restaurar"
+        confirmText={restoring ? 'Restaurando…' : 'Restaurar'}
+        confirmDisabled={restoring || (serverOnline && !restoreRestart)}
       >
         <div className="space-y-4">
           <p className="text-slate-300">
-            Esta acción reemplazará los datos actuales del servidor con este backup.
+            Reemplaza el mundo completo y los datos del panel (jugadores, bans, whitelist).
+            La contraseña del panel se mantiene.
           </p>
           <p className="text-sm text-orange-400">
-            Los datos actuales serán guardados como respaldo de seguridad.
+            Antes se guarda el estado actual como <code>pre-restore-…</code>.
           </p>
+          {serverOnline && (
+            <label className="flex items-start gap-2 bg-amber-900/20 border border-amber-500/40 rounded-lg p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={restoreRestart}
+                onChange={(e) => setRestoreRestart(e.target.checked)}
+                disabled={restoring}
+                className="mt-1"
+              />
+              <span className="text-sm text-amber-300">
+                El servidor está online: detenerlo, restaurar y volver a encenderlo.
+                Los jugadores conectados serán desconectados.
+              </span>
+            </label>
+          )}
+          {restoring && (
+            <p className="text-sm text-slate-400">
+              Restaurando… puede tardar unos minutos según el tamaño del mundo.
+            </p>
+          )}
           {restoreError && (
             <div className="flex items-start gap-2 bg-red-900/30 border border-red-500/40 rounded-lg p-3">
               <AlertTriangle size={16} className="text-red-400 mt-0.5 shrink-0" />
@@ -109,7 +140,13 @@ export default function Backups() {
         {serverOnline && (
           <p className="text-sm text-amber-400 flex items-center gap-1 mt-1">
             <AlertTriangle size={14} />
-            Servidor online — restaurar deshabilitado hasta apagar el servidor
+            Servidor online — restaurar lo detendrá y volverá a encender
+          </p>
+        )}
+        {restoreDone && (
+          <p className="text-sm text-green-400 flex items-center gap-1 mt-1">
+            <CheckCircle size={14} />
+            {restoreDone.name} restaurado{restoreDone.safety ? ` (respaldo previo: ${restoreDone.safety})` : ''}
           </p>
         )}
       </div>
@@ -151,25 +188,15 @@ export default function Backups() {
               </p>
             </div>
             <div className="flex gap-3">
-              <div className="relative group">
-                <Button
-                  id={`btn-restore-${backup.id}`}
-                  variant="secondary"
-                  disabled={serverOnline}
-                  onClick={() => handleOpenRestore(backup)}
-                  className="flex items-center gap-2"
-                >
-                  <Upload size={16} />
-                  Restaurar
-                </Button>
-                {serverOnline && (
-                  <span className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 whitespace-nowrap
-                    bg-slate-900 text-amber-400 text-xs rounded px-2 py-1 pointer-events-none
-                    opacity-0 group-hover:opacity-100 transition-opacity border border-amber-500/30">
-                    Apaga el servidor primero
-                  </span>
-                )}
-              </div>
+              <Button
+                id={`btn-restore-${backup.id}`}
+                variant="secondary"
+                onClick={() => handleOpenRestore(backup)}
+                className="flex items-center gap-2"
+              >
+                <Upload size={16} />
+                Restaurar
+              </Button>
               <Button
                 id={`btn-delete-${backup.id}`}
                 variant="danger"
