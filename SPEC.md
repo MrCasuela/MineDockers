@@ -61,6 +61,15 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 - V26 — clamps inputs: `delay` restart int 5–60; `limit` logs 1–1000; `Retry-After` header en 429.
 - V27 — RCON: lectura de respuesta byte-exacta (loop `recv` hasta `response_length`); tamaño inválido (>16KB) → reset conexión, nunca parsear basura.
 - V28 — nombres de jugador validados `^\w{1,16}$` antes de entrar a `players`; salida de comandos (tps/etc.) jamás se registra como jugador.
+- V29 — Duck DNS opt-in (`COMPOSE_PROFILES=duckdns`); sin profile `compose config --services` no lista `duckdns`. Token solo en `.env` (gitignored). Port forward documentado SOLO 25565/TCP; 8080/3000 nunca expuestos a WAN. playit.gg queda como respaldo CGNAT.
+
+## §T v2.3 — acceso remoto Duck DNS
+
+| id | st | task | V |
+|----|----|------|---|
+| T34 | x | compose: servicio `duckdns` (`lscr.io/linuxserver/duckdns`, `profiles: [duckdns]`, env `DUCKDNS_SUBDOMAIN`/`DUCKDNS_TOKEN`/`TZ`) | V29 |
+| T35 | x | `.env.example`: sección Duck DNS + `COMPOSE_PROFILES` | V29 |
+| T36 | x | `TUNNELING.md`/README: Duck DNS principal (port forward, whitelist, NAT loopback, CGNAT check), playit respaldo | V29,V25 |
 
 ## §T v2.2 — endurecimiento fino + features
 

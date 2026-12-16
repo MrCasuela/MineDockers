@@ -1,6 +1,84 @@
-# 🌐 Guía de Tunneling - playit.gg
+# 🌐 Guía de Acceso Remoto - Duck DNS / playit.gg
 
-Este documento explica cómo usar **playit.gg** para exponer tu servidor Minecraft en internet sin necesidad de port forwarding.
+Dos formas de exponer el servidor Minecraft en internet:
+
+| | **Duck DNS** (principal) | **playit.gg** (respaldo) |
+|---|---|---|
+| Qué es | DNS dinámico: `tunombre.duckdns.org` → tu IP pública | Túnel vía relay de playit |
+| Port forwarding | **Obligatorio** (25565/TCP) | No |
+| Funciona con CGNAT | ❌ | ✅ |
+| Latencia | Directa | +10-50ms |
+| IP de casa expuesta | Sí | No |
+| Dirección | `tunombre.duckdns.org` (puerto 25565 implícito) | `xxx.playit.gg:12345` |
+
+**Regla:** si la IP WAN del router == IP pública (`curl -4 ifconfig.me`) → Duck DNS. Si la WAN es `100.64-127.x`, `10.x` o `172.16-31.x` → CGNAT → playit.gg.
+
+---
+
+## 🦆 Duck DNS (V29)
+
+### Paso 1: Crear subdominio
+
+1. Entra a <https://www.duckdns.org> e inicia sesión (GitHub/Google).
+2. Crea un subdominio (ej: `miserver` → `miserver.duckdns.org`).
+3. Copia el **token** de la parte superior.
+
+### Paso 2: Port forward en el router
+
+1. Fija la IP LAN del host (reserva DHCP en el router, ej: `192.168.100.50`). Verla: `ip -4 addr`.
+2. En el router (`http://192.168.100.1`): NAT / Port Forwarding / Virtual Server:
+   - Puerto externo `25565` → IP LAN del host, puerto interno `25565`, protocolo **TCP**.
+3. ⚠️ **Solo 25565.** Nunca reenviar `8080` (API) ni `3000` (frontend): el panel controla el servidor y el socket Docker.
+
+### Paso 3: Configurar `.env`
+
+```bash
+COMPOSE_PROFILES=duckdns
+DUCKDNS_SUBDOMAIN=miserver        # sin .duckdns.org
+DUCKDNS_TOKEN=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+```
+
+### Paso 4: Levantar
+
+```bash
+docker compose up -d
+docker compose logs -f duckdns     # debe decir "Your IP was updated" / OK
+```
+
+El contenedor actualiza la IP cada 5 min; si el ISP cambia tu IP, el dominio la sigue solo.
+
+### Paso 5: Verificar
+
+```bash
+getent hosts miserver.duckdns.org   # debe dar tu IP pública
+```
+
+Probar desde **fuera** de tu red (datos móviles): muchos routers no soportan NAT loopback, así que desde casa conecta con `localhost` o la IP LAN.
+
+Jugadores conectan a: `miserver.duckdns.org`
+
+### Endurecimiento (recomendado con puerto abierto)
+
+Bots escanean `25565` constantemente:
+
+- `ONLINE_MODE=true` (ya por defecto) — solo cuentas premium.
+- `WHITE_LIST=true` en `.env` + agregar amigos desde el panel (sección Whitelist) → `docker compose up -d minecraft`.
+- RCON nunca publicado (V25).
+
+### Troubleshooting Duck DNS
+
+| Síntoma | Causa |
+|---|---|
+| Log `KO` | Token o subdominio incorrecto |
+| Dominio resuelve OK pero nadie conecta | Port forward mal (IP LAN cambió, protocolo UDP en vez de TCP) o firewall host (`sudo ufw allow 25565/tcp`) |
+| Conecta desde datos móviles, no desde casa | Router sin NAT loopback — usar IP LAN en casa |
+| Dejó de funcionar de golpe | ISP pasó a CGNAT → revisar WAN, volver a playit |
+
+Desactivar: `COMPOSE_PROFILES=` en `.env` + `docker compose --profile duckdns down duckdns` (y quitar el port forward).
+
+---
+
+## 🎮 playit.gg (respaldo / CGNAT)
 
 ## 🎯 ¿Por qué playit.gg?
 

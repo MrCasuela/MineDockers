@@ -255,7 +255,22 @@ panel.tu.dominio.local {
 3. Ingresa: `localhost:25565` o tu IP local (ej: `192.168.1.100:25565`)
 4. ¡Disfruta!
 
-### Internet Global (playit.gg) 🌐
+### Internet Global (Duck DNS) 🦆
+
+Con IP pública (sin CGNAT) + port forward `25565/TCP` en el router (solo ese puerto, nunca `8080`/`3000`):
+
+```bash
+# .env
+COMPOSE_PROFILES=duckdns
+DUCKDNS_SUBDOMAIN=miserver
+DUCKDNS_TOKEN=<token de duckdns.org>
+
+docker compose up -d && docker compose logs -f duckdns
+```
+
+Jugadores conectan a `miserver.duckdns.org`. Recomendado: `WHITE_LIST=true`. Guía completa en `TUNNELING.md`.
+
+### Internet Global (playit.gg, respaldo/CGNAT) 🌐
 
 Sin port forwarding, usando el servicio playit.gg del contenedor (`ENABLE_PLAYIT=true`):
 
@@ -316,7 +331,10 @@ Exporta players, stats, bans, whitelist y logs a la SQLite. Ver `--help`.
 
 ## 🌐 Acceso Remoto (Tunneling)
 
-playit.gg integrado en el contenedor `minecraft` (`ENABLE_PLAYIT=true` + `./scripts/playit-docker-setup.sh` para vincular la cuenta). Ver sección "Internet Global" arriba.
+- **Duck DNS** (principal, requiere IP pública + port forward 25565): servicio `duckdns` opt-in vía `COMPOSE_PROFILES=duckdns`.
+- **playit.gg** (respaldo, funciona con CGNAT): integrado en el contenedor `minecraft` (`ENABLE_PLAYIT=true` + `./scripts/playit-docker-setup.sh`).
+
+Ver sección "Internet Global" arriba y `TUNNELING.md`.
 
 ## 🛠️ Comandos Útiles
 

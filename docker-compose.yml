@@ -129,6 +129,25 @@ services:
         max-size: "20m"
         max-file: "3"
 
+  # DNS dinámico Duck DNS (opt-in: COMPOSE_PROFILES=duckdns, V29)
+  # Requiere IP pública (sin CGNAT) + port forward 25565/TCP en el router
+  duckdns:
+    image: lscr.io/linuxserver/duckdns:latest
+    container_name: minecraft-duckdns
+    profiles: ["duckdns"]
+    environment:
+      SUBDOMAINS: "${DUCKDNS_SUBDOMAIN}"
+      TOKEN: "${DUCKDNS_TOKEN}"
+      UPDATE_IP: "ipv4"
+      TZ: "${TZ:-America/Santiago}"
+      LOG_FILE: "false"
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+
 volumes:
   minecraft-world:
   minecraft-logs:
