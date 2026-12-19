@@ -111,7 +111,21 @@ Edita el archivo `.env` para personalizar:
 | `PANEL_ALLOWED_ORIGINS` | Orígenes CORS permitidos | localhost:8080 |
 | `DB_PATH` | Ruta SQLite en volumen panel-data | /data/minecraft.db |
 
-> **Seguridad**: sin `PANEL_SECRET_KEY` y `PANEL_ADMIN_PASSWORD` el panel arranca en modo degradado con warnings. Establece ambos. `PANEL_ADMIN_PASSWORD` es bootstrap: tras el primer cambio de contraseña desde el panel (Configuración), el hash persiste en la DB (`settings`) y el env queda como fallback. Los tokens JWT vigentes no se invalidan al cambiar la contraseña (stateless).
+> **Seguridad**: sin `PANEL_SECRET_KEY` y `PANEL_ADMIN_PASSWORD` el panel arranca en modo degradado con warnings. Establece ambos. `PANEL_ADMIN_PASSWORD` es bootstrap: tras el primer cambio de contraseña desde el panel (Configuración), el hash persiste en la DB (`settings`) y el env queda como fallback. Cambiar o recuperar la contraseña cierra todas las demás sesiones.
+
+#### Intentos fallidos y 2FA
+
+- **Bloqueo exponencial**: 5 intentos fallidos → espera de 1 min; cada nueva tanda de 5 fallos duplica la espera (2, 4, 8… hasta 60 min). Un login correcto o 24 h sin fallos reinician el contador. Aplica a login, cambio/recuperación de contraseña y 2FA.
+- **2FA (TOTP)**: actívalo en *Configuración → Verificación en dos pasos* con Google Authenticator, Aegis o 2FAS. Se pide para **cambiar la contraseña** y para **recuperarla** desde *¿Olvidaste tu contraseña?* en el login. El inicio de sesión sigue siendo usuario + contraseña. Al activarlo recibes 10 códigos de recuperación de un solo uso: guárdalos.
+- **Último recurso** (sin 2FA, o teléfono y códigos perdidos), desde la terminal del servidor:
+  ```bash
+  docker exec -it -u appuser minecraft-panel python manage.py reset-password   # o --random
+  docker exec -it -u appuser minecraft-panel python manage.py disable-2fa
+  docker exec -it -u appuser minecraft-panel python manage.py unlock          # limpia bloqueos
+  docker restart minecraft-panel
+  ```
+- **Secretos**: `./scripts/generate_secrets.sh` imprime valores aleatorios para `PANEL_SECRET_KEY`, `PANEL_ADMIN_PASSWORD` y `RCON_PASSWORD`.
+- Los backups no incluyen el hash de la contraseña ni el secreto 2FA.
 
 ## 🌐 Playit.gg - Exponer Servidor en Internet
 
@@ -226,7 +240,9 @@ El panel web está disponible en `http://localhost:8080`. El frontend hace login
 - `GET /api/bans` - Lista de bans activos
 - `GET /api/audit` - Auditoría de acciones admin
 - `GET /api/whitelist` / `POST` / `DELETE /api/whitelist/<uuid>` - Whitelist (V20)
-- `POST /api/settings/password` - Cambiar contraseña admin (V23)
+- `POST /api/settings/password` - Cambiar contraseña admin (`current`, `new_password`, `code` si hay 2FA) (V23, V36)
+- `POST /api/auth/recover` - Recuperar contraseña con código 2FA o de recuperación (público, con bloqueo) (V36)
+- `GET /api/auth/2fa` · `POST /api/auth/2fa/{setup,enable,disable,recovery-codes}` - Gestión 2FA (V36)
 
 ### HTTPS (opcional)
 

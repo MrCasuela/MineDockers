@@ -101,7 +101,18 @@ export const getNetwork = () => api.get('/network').then(r => r.data)
 export const checkNetwork = () => api.post('/network/check', null, { timeout: 20000 }).then(r => r.data)
 
 // Settings endpoints (V23)
-export const changePassword = (current, new_password) =>
-  api.post('/settings/password', { current, new_password }).then(r => r.data)
+export const changePassword = (current, new_password, code = '') =>
+  api.post('/settings/password', { current, new_password, code }).then(r => r.data)
+
+// Recuperación + 2FA TOTP (V36)
+export const recoverPassword = (username, code, new_password) =>
+  api.post('/auth/recover', { username, code, new_password }).then(r => r.data)
+export const get2fa = () => api.get('/auth/2fa').then(r => r.data)
+export const setup2fa = (password) => api.post('/auth/2fa/setup', { password }).then(r => r.data)
+export const enable2fa = (code) => api.post('/auth/2fa/enable', { code }).then(r => r.data)
+export const disable2fa = (password, code) =>
+  api.post('/auth/2fa/disable', { password, code }).then(r => r.data)
+export const regenerateRecovery = (password, code) =>
+  api.post('/auth/2fa/recovery-codes', { password, code }).then(r => r.data)
 
 export default api

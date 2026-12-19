@@ -1,12 +1,13 @@
 import { useState, useEffect } from 'react'
 import { useStore } from '../store/store'
-import { Button } from '../components/Common'
+import { Button, useCountdown, formatWait, authError } from '../components/Common'
 import { Settings as SettingsIcon, Command, KeyRound } from 'lucide-react'
 import Modal from '../components/Modal'
-import { getServerInfo, changePassword } from '../services/api'
+import { getServerInfo, changePassword, get2fa } from '../services/api'
+import TwoFactorCard from '../components/TwoFactorCard'
 
 export default function Settings() {
-  const { executeCommand } = useStore()
+  const { executeCommand, replaceToken } = useStore()
   const [command, setCommand] = useState('')
   const [commandOutput, setCommandOutput] = useState('')
   const [showOutput, setShowOutput] = useState(false)
@@ -15,11 +16,15 @@ export default function Settings() {
   const [pwNew, setPwNew] = useState('')
   const [pwMsg, setPwMsg] = useState(null)
   const [pwBusy, setPwBusy] = useState(false)
+  const [pwCode, setPwCode] = useState('')
+  const [has2fa, setHas2fa] = useState(false)
+  const [pwWait, startPwWait] = useCountdown()
 
   useEffect(() => {
     getServerInfo()
       .then(setServerInfo)
       .catch(() => setServerInfo(null))
+    get2fa().then((s) => setHas2fa(!!s.enabled)).catch(() => setHas2fa(false))
   }, [])
 
   const handleExecuteCommand = async () => {
@@ -103,18 +108,34 @@ export default function Settings() {
               className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-2 text-white"
             />
           </div>
+          {has2fa && (
+            <div>
+              <label className="block text-sm font-medium mb-2">Código 2FA (o de recuperación)</label>
+              <input
+                value={pwCode}
+                onChange={(e) => setPwCode(e.target.value)}
+                autoComplete="one-time-code"
+                placeholder="123456"
+                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-2 text-white font-mono tracking-widest"
+              />
+            </div>
+          )}
           <Button
-            disabled={pwBusy || !pwCurrent || pwNew.length < 8}
+            disabled={pwBusy || pwWait > 0 || !pwCurrent || pwNew.length < 8 || (has2fa && !pwCode.trim())}
             onClick={async () => {
               setPwBusy(true)
               setPwMsg(null)
               try {
-                const res = await changePassword(pwCurrent, pwNew)
+                const res = await changePassword(pwCurrent, pwNew, pwCode.trim())
+                if (res.token) replaceToken(res.token)
                 setPwMsg({ ok: true, text: res.message })
                 setPwCurrent('')
                 setPwNew('')
+                setPwCode('')
               } catch (e) {
-                setPwMsg({ ok: false, text: e?.response?.data?.error || 'Error cambiando contraseña' })
+                const { text, retryAfter } = authError(e, 'Error cambiando contraseña')
+                if (retryAfter) startPwWait(retryAfter)
+                setPwMsg({ ok: false, text })
               } finally {
                 setPwBusy(false)
               }
@@ -122,11 +143,15 @@ export default function Settings() {
           >
             Cambiar Contraseña
           </Button>
-          {pwMsg && (
+          {pwWait > 0 ? (
+            <p className="text-sm text-red-400">Demasiados intentos fallidos. Reintenta en {formatWait(pwWait)}.</p>
+          ) : pwMsg && (
             <p className={`text-sm ${pwMsg.ok ? 'text-green-400' : 'text-red-400'}`}>{pwMsg.text}</p>
           )}
         </div>
       </div>
+
+      <TwoFactorCard onChange={setHas2fa} />
 
       {/* Command Executor */}
       <div className="card">

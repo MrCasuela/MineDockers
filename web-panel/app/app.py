@@ -7,6 +7,7 @@ from flask import Flask, jsonify, request
 from flask_cors import CORS
 import os
 import sys
+import hmac
 import logging
 from datetime import datetime
 from dotenv import load_dotenv
@@ -18,7 +19,9 @@ from utils.rcon_handler import RconHandler, classify_response, sanitize_reason
 from utils.server_stats import ServerStats
 from utils.backup_handler import BackupHandler
 from utils.docker_client import DockerClient
-from utils.auth import AuthManager, is_placeholder
+from utils.auth import AuthManager, is_placeholder, needs_rehash, hash_password
+from utils.limiter import AttemptLimiter, ClientIP
+from utils.twofa import TwoFactor
 from utils.alerting import AlertManager
 from utils.network import NetworkInfo
 from utils.ban_sync import BanSync
@@ -67,6 +70,16 @@ ban_sync = BanSync(db, docker_client)
 
 # Password persistido en DB (V23): override de env; env queda como bootstrap
 auth.load_stored_hash(db.get_setting('panel_password_hash'))
+auth.load_token_version(db.get_setting('token_version'))
+
+# Bloqueo exponencial persistente (V35) + IP real solo vía proxy de confianza
+limiter = AttemptLimiter(db)
+client_ip = ClientIP(
+    hosts=os.getenv('PANEL_TRUSTED_PROXY_HOSTS', 'frontend').split(','),
+    hops=int(os.getenv('PANEL_TRUSTED_PROXY_HOPS', '1') or 1),
+)
+# 2FA TOTP para cambio/recuperación de contraseña (V36)
+twofa = TwoFactor(db, issuer=os.getenv('PANEL_TOTP_ISSUER', 'MC Panel'))
 
 # Alertas: webhook en transición down/recover (V24); off si ALERT_WEBHOOK_URL vacío
 alert_manager = AlertManager(
@@ -85,7 +98,7 @@ def _enforce_auth():
     """Protege todo /api/* salvo /health y /api/login (V9)"""
     if not request.path.startswith('/api/'):
         return
-    if request.path in ('/api/login', '/api/me', '/api/logout'):
+    if request.path in ('/api/login', '/api/me', '/api/logout', '/api/auth/recover'):
         return
     return auth.enforce()
 
@@ -102,9 +115,56 @@ def _audit(action: str, detail: str = ""):
         logger.error(f"Audit log failed: {e}")
 
 
+def _audit_anon(action: str, detail: str = ""):
+    """Audit de eventos sin sesión (login/recuperación)"""
+    try:
+        db.log_audit(action, detail, actor='anon')
+    except Exception as e:
+        logger.error(f"Audit log failed: {e}")
+
+
+def _ip() -> str:
+    return client_ip.get(request.remote_addr, request.headers.get('X-Forwarded-For'))
+
+
+def _locked_response(state: dict):
+    """429 + Retry-After con la espera exponencial restante (V26, V35)"""
+    wait = state['retry_after']
+    minutes = max(1, -(-wait // 60))
+    response = jsonify({
+        'error': f'Demasiados intentos fallidos. Espera {minutes} min.',
+        'retry_after': wait,
+    })
+    response.headers['Retry-After'] = str(wait)
+    return response, 429
+
+
+def _guarded(scope: str):
+    """Estado del bucket; devuelve respuesta 429 si está bloqueado"""
+    state = limiter.check(scope, _ip())
+    if state['retry_after'] > 0:
+        return state, _locked_response(state)
+    return state, None
+
+
+def _failed(scope: str, status: int, message: str):
+    """Registra fallo y responde con intentos restantes o 429 si recién se bloqueó"""
+    state = limiter.fail(scope, _ip())
+    if state['retry_after'] > 0:
+        return _locked_response(state)
+    return jsonify({'error': message, 'remaining': state['remaining']}), status
+
+
+def _store_password(new_password: str) -> None:
+    """Rota hash + invalida todas las sesiones (V23, V37)"""
+    auth.set_password(new_password)
+    db.set_setting('panel_password_hash', auth.stored_hash)
+    db.set_setting('token_version', str(auth.bump_token_version()))
+
+
 @app.route('/api/login', methods=['POST'])
 def login():
-    """Autentica admin y emite token JWT (V9, V10)"""
+    """Autentica admin y emite token JWT (V9, V10, V35)"""
     data = request.get_json(silent=True) or {}
     username = data.get('username', '')
     password = data.get('password', '')
@@ -112,14 +172,16 @@ def login():
     if not auth.enabled or not auth.configured:
         return jsonify({'error': 'Autenticación no configurada (PANEL_ADMIN_PASSWORD / PANEL_SECRET_KEY en .env)'}), 503
 
-    client = request.headers.get('X-Forwarded-For', request.remote_addr or 'unknown')
+    _, locked = _guarded('login')
+    if locked:
+        return locked
 
-    if auth.is_locked(client):
-        response = jsonify({'error': 'Demasiados intentos fallidos. Espera 5 minutos.'})
-        response.headers['Retry-After'] = '300'  # V26
-        return response, 429
-
-    if username == auth.username and auth.check_password(password):
+    if hmac.compare_digest(str(username), auth.username) and auth.check_password(password):
+        limiter.success('login', _ip())
+        if needs_rehash(auth.stored_hash):
+            # migra hash legacy a 600k iteraciones sin cambiar la contraseña (V35)
+            auth.load_stored_hash(hash_password(password))
+            db.set_setting('panel_password_hash', auth.stored_hash)
         token = auth.issue_token(username)
         return jsonify({
             'token': token,
@@ -127,8 +189,8 @@ def login():
             'expires_in': auth.ttl
         }), 200
 
-    auth.register_failure(client)
-    return jsonify({'error': 'Credenciales inválidas'}), 401
+    _audit_anon("auth.login_failed", f"ip={_ip()}")
+    return _failed('login', 401, 'Credenciales inválidas')
 
 
 @app.route('/api/me', methods=['GET'])
@@ -149,24 +211,158 @@ def logout():
     return jsonify({'message': 'Sesión cerrada'}), 200
 
 
+def _new_password_error(new_password: str):
+    if not isinstance(new_password, str) or len(new_password) < 8:
+        return jsonify({'error': 'La nueva contraseña debe tener al menos 8 caracteres'}), 400
+    if len(new_password) > 256:
+        return jsonify({'error': 'Contraseña demasiado larga'}), 400
+    return None
+
+
 @app.route('/api/settings/password', methods=['POST'])
 def change_password():
-    """Cambia password admin: estático en DB (settings, pbkdf2); env = bootstrap (V23)"""
+    """Cambia password: actual + código 2FA si está activo (V23, V36). Cierra otras sesiones (V37)"""
     data = request.get_json(silent=True) or {}
     current = data.get('current', '')
+    new_password = data.get('new_password', '')
+    code = str(data.get('code', '') or '')
+
+    if not auth.enabled or not auth.configured:
+        return jsonify({'error': 'Autenticación no configurada'}), 503
+    invalid = _new_password_error(new_password)
+    if invalid:
+        return invalid
+    _, locked = _guarded('password')
+    if locked:
+        return locked
+    # 403 (no 401): un fallo aquí no debe cerrar la sesión en el frontend
+    if not auth.check_password(current):
+        return _failed('password', 403, 'Contraseña actual incorrecta')
+    if twofa.enabled and not twofa.verify(code):
+        return _failed('password', 403, 'Código 2FA inválido')
+
+    limiter.success('password', _ip())
+    _store_password(new_password)
+    _audit("settings.password_changed", "password rotated; sessions revoked")
+    return jsonify({
+        'message': 'Contraseña actualizada. Las demás sesiones se cerraron.',
+        'token': auth.issue_token(auth.username),
+        'expires_in': auth.ttl,
+    }), 200
+
+
+@app.route('/api/auth/recover', methods=['POST'])
+def recover_password():
+    """Olvidé mi contraseña: usuario + código TOTP o de recuperación (V36)"""
+    data = request.get_json(silent=True) or {}
+    username = str(data.get('username', '') or '')
+    code = str(data.get('code', '') or '')
     new_password = data.get('new_password', '')
 
     if not auth.enabled or not auth.configured:
         return jsonify({'error': 'Autenticación no configurada'}), 503
-    if len(new_password) < 8:
-        return jsonify({'error': 'La nueva contraseña debe tener al menos 8 caracteres'}), 400
-    if not auth.check_password(current):
-        return jsonify({'error': 'Contraseña actual incorrecta'}), 401
+    invalid = _new_password_error(new_password)
+    if invalid:
+        return invalid
+    _, locked = _guarded('recover')
+    if locked:
+        return locked
 
-    auth.set_password(new_password)
-    db.set_setting('panel_password_hash', auth._stored_hash)
-    _audit("settings.password_changed", "password rotated")
-    return jsonify({'message': 'Contraseña actualizada. Tokens vigentes siguen válidos hasta expirar.'}), 200
+    # Mismo mensaje para usuario malo / código malo / 2FA no activado (sin oráculo)
+    user_ok = hmac.compare_digest(username, auth.username)
+    method = twofa.verify(code) if user_ok else None
+    if not method:
+        _audit_anon("auth.recover_failed", f"ip={_ip()}")
+        return _failed('recover', 403,
+                       'Usuario o código inválido. Si no activaste 2FA, usa el comando de recuperación por terminal.')
+
+    limiter.clear(('login', 'recover', 'password'))
+    _store_password(new_password)
+    _audit_anon("auth.password_recovered", f"via={method} ip={_ip()}")
+    return jsonify({'message': 'Contraseña restablecida. Inicia sesión con la nueva.',
+                    'recovery_remaining': twofa.status()['recovery_remaining']}), 200
+
+
+# ---------- 2FA (V36) ----------
+
+@app.route('/api/auth/2fa', methods=['GET'])
+def twofa_status():
+    return jsonify(twofa.status()), 200
+
+
+@app.route('/api/auth/2fa/setup', methods=['POST'])
+def twofa_setup():
+    """Paso 1 del alta: exige contraseña; devuelve secreto + QR (SVG)"""
+    data = request.get_json(silent=True) or {}
+    _, locked = _guarded('password')
+    if locked:
+        return locked
+    if not auth.check_password(data.get('password', '')):
+        return _failed('password', 403, 'Contraseña incorrecta')
+    if twofa.enabled:
+        return jsonify({'error': '2FA ya está activo. Desactívalo primero para cambiar de dispositivo.'}), 409
+    limiter.success('password', _ip())
+    info = twofa.begin_setup(auth.username)
+    try:
+        import qrcode
+        import qrcode.image.svg
+        img = qrcode.make(info['otpauth_uri'], image_factory=qrcode.image.svg.SvgPathImage, box_size=8)
+        info['qr_svg'] = img.to_string(encoding='unicode')
+    except Exception as e:
+        logger.warning(f"QR no disponible: {e}")
+        info['qr_svg'] = None
+    return jsonify(info), 200
+
+
+@app.route('/api/auth/2fa/enable', methods=['POST'])
+def twofa_enable():
+    """Paso 2 del alta: confirma con un código; entrega códigos de recuperación (una vez)"""
+    data = request.get_json(silent=True) or {}
+    _, locked = _guarded('2fa')
+    if locked:
+        return locked
+    codes = twofa.confirm_setup(str(data.get('code', '') or ''))
+    if not codes:
+        return _failed('2fa', 403, 'Código inválido. Revisa la hora del teléfono e inténtalo de nuevo.')
+    limiter.success('2fa', _ip())
+    _audit("auth.2fa_enabled")
+    return jsonify({'recovery_codes': codes}), 200
+
+
+def _password_and_code(scope: str):
+    """Valida contraseña + código 2FA (operaciones sensibles sobre el propio 2FA)"""
+    data = request.get_json(silent=True) or {}
+    _, locked = _guarded(scope)
+    if locked:
+        return locked
+    if not twofa.enabled:
+        return jsonify({'error': '2FA no está activo'}), 409
+    if not auth.check_password(data.get('password', '')):
+        return _failed(scope, 403, 'Contraseña incorrecta')
+    if not twofa.verify(str(data.get('code', '') or '')):
+        return _failed(scope, 403, 'Código 2FA inválido')
+    limiter.success(scope, _ip())
+    return None
+
+
+@app.route('/api/auth/2fa/disable', methods=['POST'])
+def twofa_disable():
+    denied = _password_and_code('2fa')
+    if denied:
+        return denied
+    twofa.disable()
+    _audit("auth.2fa_disabled")
+    return jsonify({'message': '2FA desactivado'}), 200
+
+
+@app.route('/api/auth/2fa/recovery-codes', methods=['POST'])
+def twofa_regenerate():
+    denied = _password_and_code('2fa')
+    if denied:
+        return denied
+    codes = twofa.regenerate_recovery()
+    _audit("auth.2fa_recovery_regenerated")
+    return jsonify({'recovery_codes': codes}), 200
 
 
 # ==================== HEALTH & INFO ====================

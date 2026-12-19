@@ -97,9 +97,16 @@ def _migration_002_bans_unique(conn):
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_bans_uuid ON bans(uuid)")
 
 
+def _migration_003_auth_attempts(conn):
+    """Bloqueo exponencial persistente de login/2FA (V35)"""
+    from utils.limiter import TABLE_SQL
+    conn.execute(TABLE_SQL)
+
+
 MIGRATIONS = [
     (1, _migration_001_baseline),
     (2, _migration_002_bans_unique),
+    (3, _migration_003_auth_attempts),
 ]
 
 

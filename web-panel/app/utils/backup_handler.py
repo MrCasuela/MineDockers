@@ -5,6 +5,7 @@ Backup Handler para gestionar backups del servidor
 import os
 import re
 import shutil
+import sqlite3
 import logging
 import tarfile
 import tempfile
@@ -32,13 +33,6 @@ class BackupHandler:
         # Crear directorio si no existe
         os.makedirs(self.backup_dir, exist_ok=True)
 
-    def _backup_sources(self) -> List[str]:
-        """Fuentes del backup: mundo + DB (si existe) (V6)"""
-        sources = [WORLD_PREFIX]
-        if os.path.exists(self.db_file):
-            sources.append(DB_MEMBER)
-        return sources
-    
     def list_backups(self) -> List[Dict[str, Any]]:
         """Lista todos los backups disponibles"""
         try:
@@ -79,6 +73,35 @@ class BackupHandler:
         except Exception as e:
             logger.warning(f"World unfreeze failed: {e}")
 
+    def _snapshot_db(self) -> Optional[str]:
+        """Copia consistente de la DB (sqlite backup API, incluye WAL) SIN `settings`.
+
+        settings guarda hash de contraseña y secreto 2FA: no deben viajar en backups
+        (V36). El restore ya conserva los settings actuales (V30), así que no se pierden.
+        Devuelve dir temporal con data/minecraft.db, o None si no hay DB.
+        Temporal en /tmp (no en /backups: bind mount virtiofs, ver B3).
+        """
+        if not os.path.exists(self.db_file):
+            return None
+        tmp = tempfile.mkdtemp(prefix='mc-dbsnap-')
+        dst_path = os.path.join(tmp, DB_MEMBER)
+        os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+        src = sqlite3.connect(self.db_file, timeout=30)
+        dst = sqlite3.connect(dst_path)
+        try:
+            src.backup(dst)
+            has_settings = dst.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").fetchone()
+            if has_settings:
+                dst.execute("DELETE FROM settings")
+                dst.commit()
+            dst.execute("PRAGMA journal_mode=DELETE")
+            dst.execute("VACUUM")  # borra restos de páginas con secretos
+        finally:
+            dst.close()
+            src.close()
+        return tmp
+
     def _safe_name(self, name: str) -> str:
         """Nombre de backup seguro para filesystem: [A-Za-z0-9_.-] + sufijo .tar.gz"""
         base = name[:-7] if name.endswith('.tar.gz') else name
@@ -116,12 +139,18 @@ class BackupHandler:
                 logger.info("World frozen (save-all flush, save-off)")
                 self._freeze_world(rcon)
                 frozen = True
+            snap_dir = None
             try:
-                cmd = ['tar', '-czf', filepath, '-C', '/', *self._backup_sources()]
+                cmd = ['tar', '-czf', filepath, '-C', '/', WORLD_PREFIX]
+                snap_dir = self._snapshot_db()
+                if snap_dir:
+                    cmd += ['-C', snap_dir, DB_MEMBER]
                 result = subprocess.run(cmd, capture_output=True, text=True)
             finally:
                 if frozen:
                     self._unfreeze_world(rcon)
+                if snap_dir:
+                    shutil.rmtree(snap_dir, ignore_errors=True)
 
             if result.returncode != 0:
                 logger.error(f"Backup creation failed: {result.stderr}")

@@ -8,6 +8,7 @@ import Whitelist from './pages/Whitelist'
 import Logs from './pages/Logs'
 import Settings from './pages/Settings'
 import Login from './pages/Login'
+import Recover from './pages/Recover'
 import { useStore } from './store/store'
 
 function App() {
@@ -23,6 +24,7 @@ function App() {
       <Router>
         <Routes>
           <Route path="/login" element={<Login />} />
+          <Route path="/recuperar" element={<Recover />} />
           <Route path="*" element={<Navigate to="/login" replace />} />
         </Routes>
       </Router>

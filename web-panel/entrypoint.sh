@@ -19,7 +19,12 @@ fi
 
 cd /app
 
+# gunicorn (V38): 1 proceso + hilos — cachés en memoria (BanSync, NetworkInfo,
+# token_version) asumen un solo proceso. timeout > restore máximo (600 s).
+APP_CMD="gunicorn --workers 1 --threads ${PANEL_THREADS:-4} --bind 0.0.0.0:5000 \
+  --timeout 660 --graceful-timeout 30 --access-logfile - app:app"
+
 if [ -n "$EXTRA_GROUPS" ]; then
-  exec setpriv --reuid=appuser --regid=appuser --groups "$EXTRA_GROUPS" python app.py
+  exec setpriv --reuid=appuser --regid=appuser --groups "$EXTRA_GROUPS" $APP_CMD
 fi
-exec setpriv --reuid=appuser --regid=appuser python app.py
+exec setpriv --reuid=appuser --regid=appuser $APP_CMD

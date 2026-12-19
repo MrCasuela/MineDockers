@@ -78,12 +78,15 @@ class TestAuth(unittest.TestCase):
         self.assertEqual(self.auth.verify_token(token), "admin")
         self.assertIsNone(self.auth.verify_token(token + "x"))
 
-    def test_lockout(self):
-        client = "1.2.3.4"
-        for _ in range(5):
-            self.auth.register_failure(client)
-        self.assertTrue(self.auth.is_locked(client))
-        self.assertFalse(self.auth.is_locked("otro"))
+    def test_token_revoked_on_version_bump(self):
+        token = self.auth.issue_token("admin")
+        self.auth.bump_token_version()
+        self.assertIsNone(self.auth.verify_token(token))
+        self.assertEqual(self.auth.verify_token(self.auth.issue_token("admin")), "admin")
+
+    def test_non_string_password_rejected(self):
+        self.assertFalse(self.auth.check_password(12345))
+        self.assertFalse(self.auth.check_password(None))
 
 
 class TestWhitelist(unittest.TestCase):
@@ -422,6 +425,180 @@ class TestNetwork(unittest.TestCase):
         self.assertEqual(NetworkInfo("", None).status(), {"configured": False})
         self.assertEqual(NetworkInfo("bad.sub/../x", None).status(), {"configured": False})
         self.assertEqual(NetworkInfo("MiServer", None).domain, "miserver.duckdns.org")
+
+
+class TestPasswordHash(unittest.TestCase):
+    """V35: pbkdf2 600k, legacy 'salt:hash' (100k) sigue validando y pide rehash"""
+
+    def test_new_and_legacy(self):
+        import hashlib
+        import secrets
+        from utils.auth import hash_password, verify_password, needs_rehash
+        h = hash_password("clave-larga")
+        self.assertTrue(h.startswith("pbkdf2_sha256$600000$"))
+        self.assertTrue(verify_password("clave-larga", h))
+        self.assertFalse(verify_password("otra", h))
+        self.assertFalse(needs_rehash(h))
+        salt = secrets.token_hex(16)
+        legacy = f"{salt}:" + hashlib.pbkdf2_hmac("sha256", b"vieja", bytes.fromhex(salt), 100_000).hex()
+        self.assertTrue(verify_password("vieja", legacy))
+        self.assertTrue(needs_rehash(legacy))
+
+
+class TestTotp(unittest.TestCase):
+    """V36: RFC 6238 (vectores oficiales SHA1), ventana ±1, anti-replay, recuperación"""
+    SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"  # base32("12345678901234567890")
+
+    def test_rfc6238_vectors(self):
+        from utils import totp
+        self.assertEqual(totp.code_at(self.SECRET, 59 // 30, digits=8), "94287082")
+        self.assertEqual(totp.code_at(self.SECRET, 1111111109 // 30, digits=8), "07081804")
+        self.assertEqual(totp.code_at(self.SECRET, 1234567890 // 30, digits=8), "89005924")
+
+    def test_window_and_replay(self):
+        from utils import totp
+        now = 1_700_000_000
+        prev = totp.code_at(self.SECRET, totp.current_step(now) - 1)
+        step = totp.verify(self.SECRET, prev, now=now)
+        self.assertEqual(step, totp.current_step(now) - 1)
+        self.assertIsNone(totp.verify(self.SECRET, prev, last_step=step, now=now))  # replay
+        old = totp.code_at(self.SECRET, totp.current_step(now) - 3)
+        self.assertIsNone(totp.verify(self.SECRET, old, now=now))  # fuera de ventana
+        self.assertIsNone(totp.verify(self.SECRET, "12ab56", now=now))
+
+    def test_recovery_codes(self):
+        from utils import totp
+        codes = totp.generate_recovery_codes()
+        self.assertEqual(len(set(codes)), 10)
+        hashes = [totp.hash_recovery(c) for c in codes]
+        self.assertEqual(totp.match_recovery(codes[3].upper().replace("-", " "), hashes), hashes[3])
+        self.assertIsNone(totp.match_recovery("zzzzz-zzzzz", hashes))
+
+
+class TestTwoFactor(unittest.TestCase):
+    """V36: alta en 2 pasos, códigos de un uso, desactivar borra todo"""
+
+    def setUp(self):
+        from utils.database import Database
+        from utils.twofa import TwoFactor
+        self.db = Database(os.path.join(tempfile.mkdtemp(), "t.db"))
+        self.tf = TwoFactor(self.db)
+
+    def test_flow(self):
+        from utils import totp
+        self.assertFalse(self.tf.enabled)
+        info = self.tf.begin_setup("admin")
+        self.assertIn("otpauth://totp/", info["otpauth_uri"])
+        self.assertFalse(self.tf.enabled)  # pendiente hasta confirmar
+        good = totp.code_at(info["secret"], totp.current_step())
+        self.assertIsNone(self.tf.confirm_setup("000000" if good != "000000" else "111111"))
+        codes = self.tf.confirm_setup(totp.code_at(info["secret"], totp.current_step()))
+        self.assertEqual(len(codes), 10)
+        self.assertTrue(self.tf.enabled)
+        # el código usado en el alta no sirve otra vez
+        self.assertIsNone(self.tf.verify(totp.code_at(info["secret"], totp.current_step()), allow_recovery=False))
+        self.assertEqual(self.tf.verify(codes[0]), "recovery")
+        self.assertIsNone(self.tf.verify(codes[0]))  # un solo uso
+        self.assertEqual(self.tf.status()["recovery_remaining"], 9)
+        self.tf.disable()
+        self.assertFalse(self.tf.enabled)
+        self.assertIsNone(self.db.get_setting("totp_recovery"))
+
+
+class TestLimiter(unittest.TestCase):
+    """V35: 5 intentos → espera 1,2,4…min tope 60; reset 24h; global solo IPs públicas"""
+
+    def setUp(self):
+        from utils.database import Database
+        from utils.limiter import AttemptLimiter
+        self.now = [1_000_000.0]
+        self.db = Database(os.path.join(tempfile.mkdtemp(), "t.db"))
+        self.lim = AttemptLimiter(self.db, clock=lambda: self.now[0])
+
+    def _fail(self, n, ip="192.168.1.50"):
+        state = None
+        for _ in range(n):
+            state = self.lim.fail("login", ip)
+        return state
+
+    def test_exponential_schedule_and_cap(self):
+        st = self._fail(4)
+        self.assertEqual(st, {"retry_after": 0, "remaining": 1})
+        waits = []
+        for i in range(9):
+            st = self._fail(1 if i == 0 else 5)
+            waits.append(st["retry_after"])
+            self.now[0] += st["retry_after"]  # espera cumplida → 5 intentos nuevos
+            self.assertEqual(self.lim.check("login", "192.168.1.50"), {"retry_after": 0, "remaining": 5})
+        self.assertEqual(waits[:7], [60, 120, 240, 480, 960, 1920, 3600])
+        self.assertEqual(waits[7:], [3600, 3600])
+
+    def test_reset_after_quiet_day_and_success(self):
+        self._fail(5)
+        self.now[0] += 86401
+        self.assertEqual(self._fail(1)["remaining"], 4)
+        self.lim.success("login", "192.168.1.50")
+        self.assertEqual(self.lim.check("login", "192.168.1.50")["remaining"], 5)
+
+    def test_scopes_and_ips_independent(self):
+        self._fail(5)
+        self.assertGreater(self.lim.check("login", "192.168.1.50")["retry_after"], 0)
+        self.assertEqual(self.lim.check("login", "192.168.1.51")["retry_after"], 0)
+        self.assertEqual(self.lim.check("recover", "192.168.1.50")["retry_after"], 0)
+
+    def test_global_internet_bucket_spares_lan(self):
+        for i in range(20):  # 20 IPs públicas distintas, 1 intento c/u
+            self.lim.fail("login", f"8.8.{i}.1")
+        self.assertGreater(self.lim.check("login", "9.9.9.9")["retry_after"], 0)
+        self.assertEqual(self.lim.check("login", "192.168.1.50")["retry_after"], 0)
+        self.lim.clear(["login"])
+        self.assertEqual(self.lim.check("login", "9.9.9.9")["retry_after"], 0)
+
+
+class TestClientIP(unittest.TestCase):
+    """V35: X-Forwarded-For solo vale desde proxy de confianza; se toma la entrada del proxy"""
+
+    def setUp(self):
+        from utils.limiter import ClientIP
+        self.c = ClientIP(["frontend"], hops=1, resolver=lambda h: ["172.18.0.3"])
+
+    def test_spoofing(self):
+        # directo (p.ej. :8080): XFF ignorado
+        self.assertEqual(self.c.get("172.18.0.1", "6.6.6.6"), "172.18.0.1")
+        # vía nginx: nginx añade la IP real al final; lo que mandó el cliente queda antes
+        self.assertEqual(self.c.get("172.18.0.3", "6.6.6.6, 192.168.100.20"), "192.168.100.20")
+        self.assertEqual(self.c.get("172.18.0.3", "basura"), "172.18.0.3")
+        self.assertEqual(self.c.get("172.18.0.3", None), "172.18.0.3")
+
+
+class TestBackupNoSecrets(unittest.TestCase):
+    """V36: el snapshot de DB del backup no lleva settings (hash, 2FA)"""
+
+    def test_snapshot_strips_settings(self):
+        import shutil
+        import sqlite3
+        from utils.backup_handler import BackupHandler, DB_MEMBER
+        from utils.database import Database
+        tmp = tempfile.mkdtemp()
+        db = Database(os.path.join(tmp, "live.db"))
+        db.set_setting("panel_password_hash", "SECRET-HASH")
+        db.set_setting("totp_secret", "SECRET-TOTP")
+        db.execute_update("INSERT INTO players (uuid, username) VALUES ('u1', 'steve')")
+        h = BackupHandler(os.path.join(tmp, "backups"))
+        h.db_file = db.db_path
+        snap = h._snapshot_db()
+        try:
+            path = os.path.join(snap, DB_MEMBER)
+            conn = sqlite3.connect(path)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM settings").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT username FROM players").fetchone()[0], "steve")
+            conn.close()
+            with open(path, "rb") as f:
+                raw = f.read()
+            self.assertNotIn(b"SECRET-TOTP", raw)
+            self.assertNotIn(b"SECRET-HASH", raw)
+        finally:
+            shutil.rmtree(snap, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -40,6 +40,12 @@ export const useStore = create((set, get) => ({
     }
   },
 
+  // Token nuevo tras cambiar contraseña (las demás sesiones quedan revocadas, V37)
+  replaceToken: (token) => {
+    localStorage.setItem('panel_token', token)
+    set((state) => ({ auth: { ...state.auth, token } }))
+  },
+
   logout: async () => {
     try { await api.logout() } catch (e) { /* stateless: ignorar */ }
     localStorage.removeItem('panel_token')

@@ -42,7 +42,7 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 - V7 — `is_connected()` = archivo existe + `PRAGMA integrity_check` ok.
 - V8 — thread-safe: `check_same_thread=False` + lock por operación.
 - V9 — todo `/api/*` exige token salvo `/health` y `/api/login`; sin token → 401; token inválido/expirado → 401.
-- V10 — login: `compare_digest`, lockout 5 fallos/5 min; password nunca en logs ni responses.
+- V10 — login: `compare_digest`; lockout → ver V35; password nunca en logs ni responses.
 - V11 — web-panel corre `appuser` (no root); socket `ro`; `no-new-privileges`.
 - V12 — `server.properties` regenerado cada arranque desde env; cambio `.env` + `restart` aplica.
 - V13 — JVM: `JAVA_XMX` real (fix `$JAVA_XMS`); ARG defaults numéricos.
@@ -67,6 +67,24 @@ Endurecer panel Minecraft: auth JWT admin único, web-panel no-root, MySQL→SQL
 - V32 — kick/ban/unban: éxito SOLO si Minecraft confirma (`classify_response`: ok/noop → 200; rechazado → 409; RCON caído → 503); DB `bans` solo se escribe si el ban se aplicó; re-ban (noop) conserva razón original; un ban por uuid (`ux_bans_uuid`, migración 002 deduplica); razón sin caracteres de control, ≤200; UI: expulsar solo online, badge BANEADO, sección Baneados con desbanear.
 - V33 — bans: `banned-players.json` de Minecraft = fuente de verdad. Leído vía Docker `get_archive` (sin exec; sirve con MC detenido); `bans` = espejo reemplazado en una transacción. Sync TTL 10s en GET players/bans; forzado tras ban/unban del panel y tras comando de consola `ban`/`pardon`. Lectura fallida / JSON inválido → conserva cache y `X-Bans-Source: panel-cache` (UI avisa). Flag `banned` por uuid O nombre, solo bans activos (permanentes o no vencidos).
 - V34 — no premium: panel recibe `ONLINE_MODE` (mismo `.env` que minecraft). Offline → UUID = `nameUUIDFromBytes("OfflinePlayer:"+nombre)` (verificado contra Java del contenedor), sin llamar a Mojang; nombres sensibles a mayúsculas (`Steve` ≠ `steve`); flag `banned` por uuid o nombre EXACTO; al arrancar en offline se re-key players/whitelist con UUID offline (omite choques). Online → Mojang como antes. Panel y minecraft deben correr con el mismo valor (recrear ambos al cambiarlo).
+- V35 — bloqueo exponencial persistente (tabla `auth_attempts`, migración 003): 5 fallos → espera 1 min, luego 2, 4, 8… tope 60 min; tras cada espera 5 intentos nuevos; éxito o 24 h sin fallos → cero. Buckets por scope (`login`, `password`, `recover`, `2fa`) × IP, + bucket global `internet` (20 fallos sumando IPs públicas; IPs privadas nunca lo consumen ni sufren). Fallos durante bloqueo no acumulan. 429 + `Retry-After` + `retry_after`; 401/403 con `remaining`. IP real: `X-Forwarded-For` solo si `remote_addr` ∈ IPs de `PANEL_TRUSTED_PROXY_HOSTS` (def. `frontend`), entrada `-PANEL_TRUSTED_PROXY_HOPS` (def. 1); directo → `remote_addr`. pbkdf2-sha256 600k (`pbkdf2_sha256$iter$salt$hash`); legacy `salt:hash` 100k valida y se rehashea en login.
+- V36 — 2FA TOTP (RFC 6238, SHA1/6/30 s, ±1 paso, anti-replay `totp_last_step`) solo para: cambiar contraseña, recuperar (`POST /api/auth/recover`, público), desactivar/regenerar 2FA. Login = usuario + contraseña. Alta en 2 pasos (contraseña → QR SVG → código confirma). 10 códigos de recuperación un solo uso, guardados como sha256. Recover: mismo mensaje para usuario/código malo o 2FA inactivo (sin oráculo); éxito limpia bloqueos. Backups: DB vía sqlite backup API sin `settings` + VACUUM (hash/secretos nunca en `.tar.gz`). Último recurso: `manage.py reset-password|disable-2fa|unlock` como `appuser` (acceso host).
+- V37 — `token_version` (settings) en claim `ver`: cambiar/recuperar contraseña sube versión → todas las sesiones previas 401; cambio desde panel devuelve token nuevo para la sesión actual. Fallos de contraseña/código con sesión = 403 (no 401: no cierra sesión en frontend).
+- V38 — panel sirve con gunicorn (1 worker gthread × `PANEL_THREADS`=4, timeout 660 s > restore 600 s); 1 proceso porque cachés en memoria (BanSync, NetworkInfo, `token_version`) asumen proceso único. `scripts/generate_secrets.sh` imprime secretos aleatorios (no toca `.env`).
+
+## §T v2.8 — fase 1 hardening auth (antes de panel público)
+
+| id | st | task | V |
+|----|----|------|---|
+| T57 | x | `utils/limiter.py`: `AttemptLimiter` exponencial + bucket internet; `ClientIP` proxy de confianza; migración 003 | V35 |
+| T58 | x | `utils/auth.py`: pbkdf2 600k + rehash legacy; `token_version`; fuera lockout en memoria | V35,V37 |
+| T59 | x | `utils/totp.py` (stdlib) + `utils/twofa.py`: alta 2 pasos, verify anti-replay, códigos recuperación | V36 |
+| T60 | x | `app.py`: login/password/recover/2fa con limiter; 403 vs 401; token nuevo al cambiar | V35–V37 |
+| T61 | x | backups sin `settings` (`_snapshot_db`, también consistente con WAL) | V36 |
+| T62 | x | gunicorn en entrypoint; `manage.py`; `scripts/generate_secrets.sh`; compose/.env.example proxy vars | V38,V36 |
+| T63 | x | frontend: countdown login, `/recuperar`, `TwoFactorCard`, código 2FA al cambiar contraseña | V35,V36 |
+| T64 | x | tests: hash, TOTP RFC, 2FA, limiter, ClientIP, backup sin secretos (42 total); verify en vivo 19/19 | V35–V38 |
+| T65 | ~ | IP real en Docker Desktop: todo llega como `172.18.0.1` (gateway VM), CONFIRMADO 2026-12-18 desde celular en LAN → por IP = global, exención LAN no distingue. Decisión: fase 2 con Caddy en host (se mantiene Docker Desktop por su GUI); Docker Engine nativo queda como alternativa opcional en CHECKLIST | V35 |
 
 ## §T v2.7 — jugadores no premium (offline-mode)
 

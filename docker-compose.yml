@@ -76,6 +76,10 @@ services:
       PANEL_ENABLE_AUTH: "${PANEL_ENABLE_AUTH:-true}"
       PANEL_TOKEN_TTL: "${PANEL_TOKEN_TTL:-43200}"
       PANEL_ALLOWED_ORIGINS: "${PANEL_ALLOWED_ORIGINS:-}"
+      # IP real para el bloqueo exponencial (V35): solo se confía en X-Forwarded-For
+      # si la petición viene de estos hosts; hops = proxies delante (nginx=1, Caddy+nginx=2)
+      PANEL_TRUSTED_PROXY_HOSTS: "${PANEL_TRUSTED_PROXY_HOSTS:-frontend}"
+      PANEL_TRUSTED_PROXY_HOPS: "${PANEL_TRUSTED_PROXY_HOPS:-1}"
       ALERT_WEBHOOK_URL: "${ALERT_WEBHOOK_URL:-}"
       ALERT_INTERVAL: "${ALERT_INTERVAL:-60}"
       ALERT_TITLE: "${ALERT_TITLE:-MC Panel}"
