@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-export default function Modal({ isOpen, title, children, onClose, onConfirm, confirmText = 'Confirmar' }) {
+export default function Modal({ isOpen, title, children, onClose, onConfirm, confirmText = 'Confirmar', confirmDisabled = false }) {
   if (!isOpen) return null
 
   return (
@@ -24,7 +24,8 @@ export default function Modal({ isOpen, title, children, onClose, onConfirm, con
           {onConfirm && (
             <button
               onClick={onConfirm}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors font-medium"
+              disabled={confirmDisabled}
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {confirmText}
             </button>

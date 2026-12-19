@@ -7,6 +7,7 @@ from flask import Flask, jsonify, request
 from flask_cors import CORS
 import os
 import sys
+import hmac
 import logging
 from datetime import datetime
 from dotenv import load_dotenv
@@ -14,12 +15,16 @@ from dotenv import load_dotenv
 # Importar módulos personalizados
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from utils.database import Database
-from utils.rcon_handler import RconHandler
+from utils.rcon_handler import RconHandler, classify_response, sanitize_reason
 from utils.server_stats import ServerStats
 from utils.backup_handler import BackupHandler
 from utils.docker_client import DockerClient
-from utils.auth import AuthManager, is_placeholder
+from utils.auth import AuthManager, is_placeholder, needs_rehash, hash_password
+from utils.limiter import AttemptLimiter, ClientIP
+from utils.twofa import TwoFactor
 from utils.alerting import AlertManager
+from utils.network import NetworkInfo
+from utils.ban_sync import BanSync
 
 # Configuración
 load_dotenv()
@@ -43,6 +48,8 @@ auth.warn_if_placeholder()
 # Inicializar módulos
 db = Database(
     db_path=os.getenv('DB_PATH', '/data/minecraft.db'),
+    # Mismo valor que el servidor: false = no premium → UUIDs offline (V34)
+    online_mode=os.getenv('ONLINE_MODE', 'true').strip().lower() != 'false',
 )
 
 rcon = RconHandler(
@@ -57,9 +64,22 @@ if is_placeholder(rcon.password):
 server_stats = ServerStats(db, rcon)
 backup_handler = BackupHandler(os.getenv('BACKUP_DIR', '/backups'))
 docker_client = DockerClient()
+network = NetworkInfo(os.getenv('DUCKDNS_SUBDOMAIN', ''), docker_client)
+# Bans espejo de banned-players.json de Minecraft (V33)
+ban_sync = BanSync(db, docker_client)
 
 # Password persistido en DB (V23): override de env; env queda como bootstrap
 auth.load_stored_hash(db.get_setting('panel_password_hash'))
+auth.load_token_version(db.get_setting('token_version'))
+
+# Bloqueo exponencial persistente (V35) + IP real solo vía proxy de confianza
+limiter = AttemptLimiter(db)
+client_ip = ClientIP(
+    hosts=os.getenv('PANEL_TRUSTED_PROXY_HOSTS', 'frontend').split(','),
+    hops=int(os.getenv('PANEL_TRUSTED_PROXY_HOPS', '1') or 1),
+)
+# 2FA TOTP para cambio/recuperación de contraseña (V36)
+twofa = TwoFactor(db, issuer=os.getenv('PANEL_TOTP_ISSUER', 'MC Panel'))
 
 # Alertas: webhook en transición down/recover (V24); off si ALERT_WEBHOOK_URL vacío
 alert_manager = AlertManager(
@@ -78,7 +98,7 @@ def _enforce_auth():
     """Protege todo /api/* salvo /health y /api/login (V9)"""
     if not request.path.startswith('/api/'):
         return
-    if request.path in ('/api/login', '/api/me', '/api/logout'):
+    if request.path in ('/api/login', '/api/me', '/api/logout', '/api/auth/recover'):
         return
     return auth.enforce()
 
@@ -95,9 +115,56 @@ def _audit(action: str, detail: str = ""):
         logger.error(f"Audit log failed: {e}")
 
 
+def _audit_anon(action: str, detail: str = ""):
+    """Audit de eventos sin sesión (login/recuperación)"""
+    try:
+        db.log_audit(action, detail, actor='anon')
+    except Exception as e:
+        logger.error(f"Audit log failed: {e}")
+
+
+def _ip() -> str:
+    return client_ip.get(request.remote_addr, request.headers.get('X-Forwarded-For'))
+
+
+def _locked_response(state: dict):
+    """429 + Retry-After con la espera exponencial restante (V26, V35)"""
+    wait = state['retry_after']
+    minutes = max(1, -(-wait // 60))
+    response = jsonify({
+        'error': f'Demasiados intentos fallidos. Espera {minutes} min.',
+        'retry_after': wait,
+    })
+    response.headers['Retry-After'] = str(wait)
+    return response, 429
+
+
+def _guarded(scope: str):
+    """Estado del bucket; devuelve respuesta 429 si está bloqueado"""
+    state = limiter.check(scope, _ip())
+    if state['retry_after'] > 0:
+        return state, _locked_response(state)
+    return state, None
+
+
+def _failed(scope: str, status: int, message: str):
+    """Registra fallo y responde con intentos restantes o 429 si recién se bloqueó"""
+    state = limiter.fail(scope, _ip())
+    if state['retry_after'] > 0:
+        return _locked_response(state)
+    return jsonify({'error': message, 'remaining': state['remaining']}), status
+
+
+def _store_password(new_password: str) -> None:
+    """Rota hash + invalida todas las sesiones (V23, V37)"""
+    auth.set_password(new_password)
+    db.set_setting('panel_password_hash', auth.stored_hash)
+    db.set_setting('token_version', str(auth.bump_token_version()))
+
+
 @app.route('/api/login', methods=['POST'])
 def login():
-    """Autentica admin y emite token JWT (V9, V10)"""
+    """Autentica admin y emite token JWT (V9, V10, V35)"""
     data = request.get_json(silent=True) or {}
     username = data.get('username', '')
     password = data.get('password', '')
@@ -105,14 +172,16 @@ def login():
     if not auth.enabled or not auth.configured:
         return jsonify({'error': 'Autenticación no configurada (PANEL_ADMIN_PASSWORD / PANEL_SECRET_KEY en .env)'}), 503
 
-    client = request.headers.get('X-Forwarded-For', request.remote_addr or 'unknown')
+    _, locked = _guarded('login')
+    if locked:
+        return locked
 
-    if auth.is_locked(client):
-        response = jsonify({'error': 'Demasiados intentos fallidos. Espera 5 minutos.'})
-        response.headers['Retry-After'] = '300'  # V26
-        return response, 429
-
-    if username == auth.username and auth.check_password(password):
+    if hmac.compare_digest(str(username), auth.username) and auth.check_password(password):
+        limiter.success('login', _ip())
+        if needs_rehash(auth.stored_hash):
+            # migra hash legacy a 600k iteraciones sin cambiar la contraseña (V35)
+            auth.load_stored_hash(hash_password(password))
+            db.set_setting('panel_password_hash', auth.stored_hash)
         token = auth.issue_token(username)
         return jsonify({
             'token': token,
@@ -120,8 +189,8 @@ def login():
             'expires_in': auth.ttl
         }), 200
 
-    auth.register_failure(client)
-    return jsonify({'error': 'Credenciales inválidas'}), 401
+    _audit_anon("auth.login_failed", f"ip={_ip()}")
+    return _failed('login', 401, 'Credenciales inválidas')
 
 
 @app.route('/api/me', methods=['GET'])
@@ -142,24 +211,158 @@ def logout():
     return jsonify({'message': 'Sesión cerrada'}), 200
 
 
+def _new_password_error(new_password: str):
+    if not isinstance(new_password, str) or len(new_password) < 8:
+        return jsonify({'error': 'La nueva contraseña debe tener al menos 8 caracteres'}), 400
+    if len(new_password) > 256:
+        return jsonify({'error': 'Contraseña demasiado larga'}), 400
+    return None
+
+
 @app.route('/api/settings/password', methods=['POST'])
 def change_password():
-    """Cambia password admin: estático en DB (settings, pbkdf2); env = bootstrap (V23)"""
+    """Cambia password: actual + código 2FA si está activo (V23, V36). Cierra otras sesiones (V37)"""
     data = request.get_json(silent=True) or {}
     current = data.get('current', '')
+    new_password = data.get('new_password', '')
+    code = str(data.get('code', '') or '')
+
+    if not auth.enabled or not auth.configured:
+        return jsonify({'error': 'Autenticación no configurada'}), 503
+    invalid = _new_password_error(new_password)
+    if invalid:
+        return invalid
+    _, locked = _guarded('password')
+    if locked:
+        return locked
+    # 403 (no 401): un fallo aquí no debe cerrar la sesión en el frontend
+    if not auth.check_password(current):
+        return _failed('password', 403, 'Contraseña actual incorrecta')
+    if twofa.enabled and not twofa.verify(code):
+        return _failed('password', 403, 'Código 2FA inválido')
+
+    limiter.success('password', _ip())
+    _store_password(new_password)
+    _audit("settings.password_changed", "password rotated; sessions revoked")
+    return jsonify({
+        'message': 'Contraseña actualizada. Las demás sesiones se cerraron.',
+        'token': auth.issue_token(auth.username),
+        'expires_in': auth.ttl,
+    }), 200
+
+
+@app.route('/api/auth/recover', methods=['POST'])
+def recover_password():
+    """Olvidé mi contraseña: usuario + código TOTP o de recuperación (V36)"""
+    data = request.get_json(silent=True) or {}
+    username = str(data.get('username', '') or '')
+    code = str(data.get('code', '') or '')
     new_password = data.get('new_password', '')
 
     if not auth.enabled or not auth.configured:
         return jsonify({'error': 'Autenticación no configurada'}), 503
-    if len(new_password) < 8:
-        return jsonify({'error': 'La nueva contraseña debe tener al menos 8 caracteres'}), 400
-    if not auth.check_password(current):
-        return jsonify({'error': 'Contraseña actual incorrecta'}), 401
+    invalid = _new_password_error(new_password)
+    if invalid:
+        return invalid
+    _, locked = _guarded('recover')
+    if locked:
+        return locked
 
-    auth.set_password(new_password)
-    db.set_setting('panel_password_hash', auth._stored_hash)
-    _audit("settings.password_changed", "password rotated")
-    return jsonify({'message': 'Contraseña actualizada. Tokens vigentes siguen válidos hasta expirar.'}), 200
+    # Mismo mensaje para usuario malo / código malo / 2FA no activado (sin oráculo)
+    user_ok = hmac.compare_digest(username, auth.username)
+    method = twofa.verify(code) if user_ok else None
+    if not method:
+        _audit_anon("auth.recover_failed", f"ip={_ip()}")
+        return _failed('recover', 403,
+                       'Usuario o código inválido. Si no activaste 2FA, usa el comando de recuperación por terminal.')
+
+    limiter.clear(('login', 'recover', 'password'))
+    _store_password(new_password)
+    _audit_anon("auth.password_recovered", f"via={method} ip={_ip()}")
+    return jsonify({'message': 'Contraseña restablecida. Inicia sesión con la nueva.',
+                    'recovery_remaining': twofa.status()['recovery_remaining']}), 200
+
+
+# ---------- 2FA (V36) ----------
+
+@app.route('/api/auth/2fa', methods=['GET'])
+def twofa_status():
+    return jsonify(twofa.status()), 200
+
+
+@app.route('/api/auth/2fa/setup', methods=['POST'])
+def twofa_setup():
+    """Paso 1 del alta: exige contraseña; devuelve secreto + QR (SVG)"""
+    data = request.get_json(silent=True) or {}
+    _, locked = _guarded('password')
+    if locked:
+        return locked
+    if not auth.check_password(data.get('password', '')):
+        return _failed('password', 403, 'Contraseña incorrecta')
+    if twofa.enabled:
+        return jsonify({'error': '2FA ya está activo. Desactívalo primero para cambiar de dispositivo.'}), 409
+    limiter.success('password', _ip())
+    info = twofa.begin_setup(auth.username)
+    try:
+        import qrcode
+        import qrcode.image.svg
+        img = qrcode.make(info['otpauth_uri'], image_factory=qrcode.image.svg.SvgPathImage, box_size=8)
+        info['qr_svg'] = img.to_string(encoding='unicode')
+    except Exception as e:
+        logger.warning(f"QR no disponible: {e}")
+        info['qr_svg'] = None
+    return jsonify(info), 200
+
+
+@app.route('/api/auth/2fa/enable', methods=['POST'])
+def twofa_enable():
+    """Paso 2 del alta: confirma con un código; entrega códigos de recuperación (una vez)"""
+    data = request.get_json(silent=True) or {}
+    _, locked = _guarded('2fa')
+    if locked:
+        return locked
+    codes = twofa.confirm_setup(str(data.get('code', '') or ''))
+    if not codes:
+        return _failed('2fa', 403, 'Código inválido. Revisa la hora del teléfono e inténtalo de nuevo.')
+    limiter.success('2fa', _ip())
+    _audit("auth.2fa_enabled")
+    return jsonify({'recovery_codes': codes}), 200
+
+
+def _password_and_code(scope: str):
+    """Valida contraseña + código 2FA (operaciones sensibles sobre el propio 2FA)"""
+    data = request.get_json(silent=True) or {}
+    _, locked = _guarded(scope)
+    if locked:
+        return locked
+    if not twofa.enabled:
+        return jsonify({'error': '2FA no está activo'}), 409
+    if not auth.check_password(data.get('password', '')):
+        return _failed(scope, 403, 'Contraseña incorrecta')
+    if not twofa.verify(str(data.get('code', '') or '')):
+        return _failed(scope, 403, 'Código 2FA inválido')
+    limiter.success(scope, _ip())
+    return None
+
+
+@app.route('/api/auth/2fa/disable', methods=['POST'])
+def twofa_disable():
+    denied = _password_and_code('2fa')
+    if denied:
+        return denied
+    twofa.disable()
+    _audit("auth.2fa_disabled")
+    return jsonify({'message': '2FA desactivado'}), 200
+
+
+@app.route('/api/auth/2fa/recovery-codes', methods=['POST'])
+def twofa_regenerate():
+    denied = _password_and_code('2fa')
+    if denied:
+        return denied
+    codes = twofa.regenerate_recovery()
+    _audit("auth.2fa_recovery_regenerated")
+    return jsonify({'recovery_codes': codes}), 200
 
 
 # ==================== HEALTH & INFO ====================
@@ -306,6 +509,9 @@ def execute_command():
         
         result = rcon.execute_command(command)
         _audit("rcon.command", command)
+        # ban/pardon desde la consola del panel: reflejar de inmediato, sin esperar TTL (V33)
+        if command.strip().lstrip('/').split(' ', 1)[0].lower() in ('ban', 'pardon'):
+            ban_sync.sync(force=True)
         return jsonify({'command': command, 'result': result}), 200
     except Exception as e:
         logger.error(f"Error executing command: {e}")
@@ -318,6 +524,7 @@ def execute_command():
 def get_players():
     """Lista todos los jugadores con estadísticas"""
     try:
+        ban_sync.sync()  # flag `banned` refleja Minecraft (V33, TTL)
         players = db.get_all_players()
         return jsonify(players), 200
     except Exception as e:
@@ -329,6 +536,7 @@ def get_players():
 def get_player(uuid):
     """Obtiene detalles de un jugador específico"""
     try:
+        ban_sync.sync()
         player = db.get_player(uuid)
         if not player:
             return jsonify({'error': 'Player not found'}), 404
@@ -370,19 +578,30 @@ def deop_player(uuid):
         return jsonify({'error': str(e)}), 500
 
 
+# kick/ban/unban (V32): éxito solo si Minecraft confirma; DB solo se toca si se aplicó
+_RCON_STATUS_HTTP = {'unavailable': 503, 'rejected': 409}
+
+
+def _reason(default: str) -> str:
+    data = request.get_json(silent=True) or {}
+    return sanitize_reason(data.get('reason') or '') or default
+
+
 @app.route('/api/players/<uuid>/kick', methods=['POST'])
 def kick_player(uuid):
-    """Expulsa a un jugador del servidor"""
+    """Expulsa a un jugador conectado"""
     try:
         player = db.get_player(uuid)
         if not player:
             return jsonify({'error': 'Player not found'}), 404
-        
-        reason = request.json.get('reason', 'Kicked by admin') if request.is_json else 'Kicked by admin'
-        result = rcon.kick_player(player['name'], reason)
-        _audit("player.kick", f"{player['name']} ({reason})")
-        
-        return jsonify({'message': f"Player {player['name']} kicked", 'result': result}), 200
+
+        reason = _reason('Kicked by admin')
+        status, msg = classify_response('kick', rcon.kick_player(player['name'], reason))
+        _audit("player.kick", f"{player['name']} ({reason}) -> {status}")
+        if status not in ('ok', 'noop'):
+            return jsonify({'error': msg, 'status': status}), _RCON_STATUS_HTTP[status]
+
+        return jsonify({'message': f"{player['name']} expulsado", 'result': msg}), 200
     except Exception as e:
         logger.error(f"Error kicking player: {e}")
         return jsonify({'error': str(e)}), 500
@@ -390,18 +609,22 @@ def kick_player(uuid):
 
 @app.route('/api/players/<uuid>/ban', methods=['POST'])
 def ban_player(uuid):
-    """Banea a un jugador"""
+    """Banea a un jugador (Minecraft primero; DB solo si se aplicó)"""
     try:
         player = db.get_player(uuid)
         if not player:
             return jsonify({'error': 'Player not found'}), 404
-        
-        reason = request.json.get('reason', 'Banned by admin') if request.is_json else 'Banned by admin'
-        result = rcon.ban_player(player['name'], reason)
-        db.ban_player(uuid, reason)
-        _audit("player.ban", f"{player['name']} ({reason})")
-        
-        return jsonify({'message': f"Player {player['name']} banned", 'result': result}), 200
+
+        reason = _reason('Banned by admin')
+        status, msg = classify_response('ban', rcon.ban_player(player['name'], reason))
+        _audit("player.ban", f"{player['name']} ({reason}) -> {status}")
+        if status not in ('ok', 'noop'):
+            return jsonify({'error': msg, 'status': status}), _RCON_STATUS_HTTP[status]
+
+        # Espejo desde Minecraft; si no se puede leer el archivo, registro local (V33)
+        if not ban_sync.sync(force=True):
+            db.ban_player(uuid, reason, overwrite=(status == 'ok'))
+        return jsonify({'message': f"{player['name']} baneado", 'result': msg}), 200
     except Exception as e:
         logger.error(f"Error banning player: {e}")
         return jsonify({'error': str(e)}), 500
@@ -409,17 +632,20 @@ def ban_player(uuid):
 
 @app.route('/api/players/<uuid>/unban', methods=['POST'])
 def unban_player(uuid):
-    """Desbanea a un jugador"""
+    """Desbanea a un jugador (pardon; 'no estaba baneado' también limpia la DB)"""
     try:
-        player = db.get_player(uuid)
+        player = db.get_player(uuid) or db.get_ban(uuid)
         if not player:
             return jsonify({'error': 'Player not found'}), 404
-        
-        result = rcon.unban_player(player['name'])
-        db.unban_player(uuid)
-        _audit("player.unban", player['name'])
-        
-        return jsonify({'message': f"Player {player['name']} unbanned", 'result': result}), 200
+
+        status, msg = classify_response('pardon', rcon.unban_player(player['name']))
+        _audit("player.unban", f"{player['name']} -> {status}")
+        if status not in ('ok', 'noop'):
+            return jsonify({'error': msg, 'status': status}), _RCON_STATUS_HTTP[status]
+
+        if not ban_sync.sync(force=True):
+            db.unban_player(uuid)
+        return jsonify({'message': f"{player['name']} desbaneado", 'result': msg}), 200
     except Exception as e:
         logger.error(f"Error unbanning player: {e}")
         return jsonify({'error': str(e)}), 500
@@ -496,21 +722,39 @@ def create_backup():
 
 @app.route('/api/backups/<backup_id>/restore', methods=['POST'])
 def restore_backup(backup_id):
-    """Restaura un backup específico. Requiere que el servidor esté detenido."""
+    """Restaura un backup (V30). Servidor detenido, o `restart: true` para
+    detener → restaurar → volver a encender en un solo paso."""
     try:
-        # Bloquear restore si el servidor está corriendo
-        if docker_client.is_container_running():
+        restart = bool(request.json.get('restart', False)) if request.is_json else False
+        was_running = docker_client.is_container_running()
+
+        if was_running and not restart:
             return jsonify({
                 'error': 'El servidor debe estar detenido antes de restaurar un backup.',
                 'server_running': True
             }), 409
 
-        force = request.json.get('force', False) if request.is_json else False
-        result = backup_handler.restore_backup(backup_id, force=force)
-        _audit("backup.restore", backup_id)
+        if was_running:
+            # Apagado limpio por RCON `stop` (guarda el mundo); SIGTERM no llega a java
+            # porque run.sh de Forge no hace exec (B3). docker stop queda de respaldo.
+            if rcon.is_connected():
+                rcon.stop_server(force=True)
+            docker_client.stop_container(timeout=60)
+            if docker_client.is_container_running():
+                return jsonify({'error': 'No se pudo detener el servidor'}), 500
+
+        result = backup_handler.restore_backup(backup_id, db=db)
+        _audit("backup.restore", f"{backup_id} ok={result.get('success')}")
+
+        if not result.get('success'):
+            code = result.pop('code', 500)
+            return jsonify({'error': result.get('error', 'Restore failed'), 'result': result}), code
+
+        if was_running:
+            result['container'] = docker_client.start_container()
 
         return jsonify({
-            'message': 'Backup restore initiated',
+            'message': 'Backup restaurado',
             'result': result
         }), 200
     except Exception as e:
@@ -524,10 +768,34 @@ def delete_backup(backup_id):
     try:
         result = backup_handler.delete_backup(backup_id)
         _audit("backup.delete", backup_id)
+        if not result.get('success'):
+            return jsonify({'error': result.get('error', 'Delete failed')}), 400
         return jsonify({'message': 'Backup deleted', 'result': result}), 200
     except Exception as e:
         logger.error(f"Error deleting backup: {e}")
         return jsonify({'error': str(e)}), 500
+
+
+# ==================== RED / DUCK DNS (V31) ====================
+
+@app.route('/api/network', methods=['GET'])
+def get_network():
+    """Dominio Duck DNS, IP resuelta vs IP pública, estado del actualizador"""
+    try:
+        return jsonify(network.status()), 200
+    except Exception as e:
+        logger.error(f"Error getting network status: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/network/check', methods=['POST'])
+def check_network():
+    """Prueba de alcance desde internet (mcsrvstat), bajo demanda"""
+    try:
+        return jsonify(network.check()), 200
+    except Exception as e:
+        logger.error(f"Error checking external reachability: {e}")
+        return jsonify({'error': 'No se pudo consultar el servicio externo de prueba'}), 502
 
 
 # ==================== WHITELIST (V20) ====================
@@ -597,8 +865,11 @@ def get_audit():
 def get_bans():
     """Lista de bans activos"""
     try:
-        bans = db.get_bans()
-        return jsonify(bans), 200
+        ban_sync.sync()
+        resp = jsonify(db.get_bans())
+        # 'minecraft' = recién sincronizado; 'panel-cache' = no se pudo leer el servidor (V33)
+        resp.headers['X-Bans-Source'] = ban_sync.source
+        return resp, 200
     except Exception as e:
         logger.error(f"Error getting bans: {e}")
         return jsonify({'error': str(e)}), 500

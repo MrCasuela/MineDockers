@@ -76,9 +76,15 @@ services:
       PANEL_ENABLE_AUTH: "${PANEL_ENABLE_AUTH:-true}"
       PANEL_TOKEN_TTL: "${PANEL_TOKEN_TTL:-43200}"
       PANEL_ALLOWED_ORIGINS: "${PANEL_ALLOWED_ORIGINS:-}"
+      # IP real para el bloqueo exponencial (V35): solo se confía en X-Forwarded-For
+      # si la petición viene de estos hosts; hops = proxies delante (nginx=1, Caddy+nginx=2)
+      PANEL_TRUSTED_PROXY_HOSTS: "${PANEL_TRUSTED_PROXY_HOSTS:-frontend}"
+      PANEL_TRUSTED_PROXY_HOPS: "${PANEL_TRUSTED_PROXY_HOPS:-1}"
       ALERT_WEBHOOK_URL: "${ALERT_WEBHOOK_URL:-}"
       ALERT_INTERVAL: "${ALERT_INTERVAL:-60}"
       ALERT_TITLE: "${ALERT_TITLE:-MC Panel}"
+      DUCKDNS_SUBDOMAIN: "${DUCKDNS_SUBDOMAIN:-}"  # tarjeta acceso público (V31)
+      ONLINE_MODE: "${ONLINE_MODE:-true}"  # UUIDs premium vs offline, igual que minecraft (V34)
     depends_on:
       - minecraft
     volumes:
@@ -128,6 +134,25 @@ services:
       options:
         max-size: "20m"
         max-file: "3"
+
+  # DNS dinámico Duck DNS (opt-in: COMPOSE_PROFILES=duckdns, V29)
+  # Requiere IP pública (sin CGNAT) + port forward 25565/TCP en el router
+  duckdns:
+    image: lscr.io/linuxserver/duckdns:latest
+    container_name: minecraft-duckdns
+    profiles: ["duckdns"]
+    environment:
+      SUBDOMAINS: "${DUCKDNS_SUBDOMAIN}"
+      TOKEN: "${DUCKDNS_TOKEN}"
+      UPDATE_IP: "ipv4"
+      TZ: "${TZ:-America/Santiago}"
+      LOG_FILE: "false"
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
 
 volumes:
   minecraft-world:

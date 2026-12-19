@@ -79,20 +79,40 @@ export const downloadLogs = () =>
 export const getBackups = () => api.get('/backups').then(r => r.data)
 export const createBackup = (name = null) =>
   api.post('/backups/create', { name }, { timeout: 300000 }).then(r => r.data)
-export const restoreBackup = (backupId, force = false) =>
-  api.post(`/backups/${backupId}/restore`, { force }, { timeout: 300000 }).then(r => r.data)
-export const deleteBackup = (backupId) => api.delete(`/backups/${backupId}/delete`).then(r => r.data)
+// restart=true: detiene el servidor, restaura y lo vuelve a encender (V30)
+export const restoreBackup = (backupId, restart = false) =>
+  api.post(`/backups/${encodeURIComponent(backupId)}/restore`, { restart }, { timeout: 600000 }).then(r => r.data)
+export const deleteBackup = (backupId) => api.delete(`/backups/${encodeURIComponent(backupId)}/delete`).then(r => r.data)
 
 // Bans endpoints
-export const getBans = () => api.get('/bans').then(r => r.data)
+// source: 'minecraft' (sincronizado con banned-players.json) | 'panel-cache' (V33)
+export const getBans = () => api.get('/bans').then(r => ({
+  bans: r.data,
+  source: r.headers['x-bans-source'] || 'panel-cache',
+}))
 
 // Whitelist endpoints (V20)
 export const getWhitelist = () => api.get('/whitelist').then(r => r.data)
 export const addWhitelist = (username) => api.post('/whitelist', { username }).then(r => r.data)
 export const removeWhitelist = (uuid) => api.delete(`/whitelist/${uuid}`).then(r => r.data)
 
+// Red / Duck DNS (V31)
+export const getNetwork = () => api.get('/network').then(r => r.data)
+export const checkNetwork = () => api.post('/network/check', null, { timeout: 20000 }).then(r => r.data)
+
 // Settings endpoints (V23)
-export const changePassword = (current, new_password) =>
-  api.post('/settings/password', { current, new_password }).then(r => r.data)
+export const changePassword = (current, new_password, code = '') =>
+  api.post('/settings/password', { current, new_password, code }).then(r => r.data)
+
+// Recuperación + 2FA TOTP (V36)
+export const recoverPassword = (username, code, new_password) =>
+  api.post('/auth/recover', { username, code, new_password }).then(r => r.data)
+export const get2fa = () => api.get('/auth/2fa').then(r => r.data)
+export const setup2fa = (password) => api.post('/auth/2fa/setup', { password }).then(r => r.data)
+export const enable2fa = (code) => api.post('/auth/2fa/enable', { code }).then(r => r.data)
+export const disable2fa = (password, code) =>
+  api.post('/auth/2fa/disable', { password, code }).then(r => r.data)
+export const regenerateRecovery = (password, code) =>
+  api.post('/auth/2fa/recovery-codes', { password, code }).then(r => r.data)
 
 export default api

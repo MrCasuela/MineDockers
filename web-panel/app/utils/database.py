@@ -2,6 +2,7 @@
 Database handler para SQLite (panel web)
 """
 
+import hashlib
 import logging
 import os
 import sqlite3
@@ -88,19 +89,45 @@ def _migration_001_baseline(conn):
     pass
 
 
+def _migration_002_bans_unique(conn):
+    """Un ban por uuid (V32): deduplica (conserva el más reciente) + índice UNIQUE"""
+    conn.execute("""
+        DELETE FROM bans WHERE id NOT IN (SELECT MAX(id) FROM bans GROUP BY uuid)
+    """)
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_bans_uuid ON bans(uuid)")
+
+
+def _migration_003_auth_attempts(conn):
+    """Bloqueo exponencial persistente de login/2FA (V35)"""
+    from utils.limiter import TABLE_SQL
+    conn.execute(TABLE_SQL)
+
+
 MIGRATIONS = [
     (1, _migration_001_baseline),
+    (2, _migration_002_bans_unique),
+    (3, _migration_003_auth_attempts),
 ]
+
+
+def offline_uuid(name: str) -> str:
+    """UUID que Minecraft asigna en online-mode=false (V34): idéntico a Java
+    UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(UTF_8)). Sensible a mayúsculas."""
+    digest = hashlib.md5(f"OfflinePlayer:{name}".encode("utf-8")).digest()
+    return str(uuid_lib.UUID(bytes=digest, version=3))
 
 
 class Database:
     """Gestiona conexiones y consultas a SQLite"""
 
-    def __init__(self, db_path: str = "/data/minecraft.db", **kwargs):
+    def __init__(self, db_path: str = "/data/minecraft.db", online_mode: bool = True, **kwargs):
         # kwargs acepta host/user/password/database legacy — se ignoran
         self.db_path = db_path
+        self.online_mode = online_mode  # False = servidor acepta no premium (V34)
         self._lock = threading.Lock()
         self._init_db()
+        if not self.online_mode:
+            self._rekey_offline()
 
     def _connect(self) -> Optional[sqlite3.Connection]:
         """Abre conexión nueva: WAL + foreign_keys ON (V3, V8)"""
@@ -149,6 +176,26 @@ class Database:
             conn.commit()
         except Exception as e:
             logger.error(f"Migration run failed: {e}")
+
+    def restore_from(self, src_path: str) -> None:
+        """Reemplaza la DB con la de un backup vía sqlite backup API (WAL-safe, V30).
+        Conserva `settings` actual (hash password panel) para no revivir credenciales viejas.
+        Tras restaurar, re-aplica schema + migraciones (backup puede ser de versión anterior)."""
+        with self._lock:
+            dst = self._connect()
+            if not dst:
+                raise RuntimeError("No se pudo abrir la DB destino")
+            src = sqlite3.connect(src_path)
+            try:
+                current_settings = [tuple(r) for r in dst.execute("SELECT key, value FROM settings")]
+                src.backup(dst)
+                dst.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
+                dst.executemany("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", current_settings)
+                dst.commit()
+            finally:
+                src.close()
+                dst.close()
+        self._init_db()
 
     def is_connected(self) -> bool:
         """Archivo existe + PRAGMA integrity_check ok (V7)"""
@@ -206,7 +253,10 @@ class Database:
         query = """
             SELECT id, uuid, username AS name, last_join,
                    total_playtime AS playtime, status, first_join AS created_at,
-                   is_op
+                   is_op,
+                   EXISTS(SELECT 1 FROM bans b
+                          WHERE (b.uuid = players.uuid OR b.username = players.username)
+                            AND (b.is_permanent = 1 OR b.expires_at > datetime('now'))) AS banned
             FROM players
             ORDER BY last_join DESC
         """
@@ -217,7 +267,10 @@ class Database:
         query = """
             SELECT id, uuid, username AS name, last_join,
                    total_playtime AS playtime, status, first_join AS created_at,
-                   is_op
+                   is_op,
+                   EXISTS(SELECT 1 FROM bans b
+                          WHERE (b.uuid = players.uuid OR b.username = players.username)
+                            AND (b.is_permanent = 1 OR b.expires_at > datetime('now'))) AS banned
             FROM players
             WHERE uuid = ?
         """
@@ -229,7 +282,10 @@ class Database:
         query = """
             SELECT id, uuid, username AS name, last_join,
                    total_playtime AS playtime, status, first_join AS created_at,
-                   is_op
+                   is_op,
+                   EXISTS(SELECT 1 FROM bans b
+                          WHERE (b.uuid = players.uuid OR b.username = players.username)
+                            AND (b.is_permanent = 1 OR b.expires_at > datetime('now'))) AS banned
             FROM players
             WHERE username = ?
         """
@@ -295,8 +351,8 @@ class Database:
                         (now, name)
                     )
                 else:
-                    # UUID real de Mojang; fallback offline uuid4 (V14)
-                    player_uuid = self._fetch_mojang_uuid(name) or str(uuid_lib.uuid4())
+                    # UUID igual al de Minecraft según online-mode (V14, V34)
+                    player_uuid = self.resolve_uuid(name)
                     self.execute_update(
                         "INSERT INTO players (uuid, username, status, first_join, last_join) VALUES (?, ?, 'online', ?, ?)",
                         (player_uuid, name, now, now)
@@ -304,13 +360,44 @@ class Database:
         except Exception as e:
             logger.error(f"Error syncing online players: {e}")
 
-    def ban_player(self, uuid: str, reason: str = "") -> bool:
-        """Marca un jugador como baneado"""
-        query = """
+    def ban_player(self, uuid: str, reason: str = "", overwrite: bool = True) -> bool:
+        """Marca un jugador como baneado (un ban por uuid, V32).
+        overwrite=False: si ya existe, conserva razón/fecha (Minecraft no las cambia en un re-ban)"""
+        conflict = ("DO UPDATE SET reason = excluded.reason, banned_at = excluded.banned_at"
+                    if overwrite else "DO NOTHING")
+        query = f"""
             INSERT INTO bans (uuid, username, reason, is_permanent, banned_at)
             SELECT uuid, username, ?, 1, datetime('now') FROM players WHERE uuid = ?
+            ON CONFLICT(uuid) {conflict}
         """
         return self.execute_update(query, (reason, uuid))
+
+    def replace_bans(self, rows: List[Dict]) -> bool:
+        """Reemplaza la tabla `bans` con el espejo de banned-players.json en una
+        transacción (V33): Minecraft es la fuente de verdad."""
+        with self._lock:
+            conn = self._connect()
+            if not conn:
+                return False
+            try:
+                with conn:
+                    conn.execute("DELETE FROM bans")
+                    conn.executemany("""
+                        INSERT INTO bans (uuid, username, reason, banned_by, banned_at, expires_at, is_permanent)
+                        VALUES (:uuid, :username, :reason, :banned_by,
+                                COALESCE(:banned_at, datetime('now')), :expires_at, :is_permanent)
+                        ON CONFLICT(uuid) DO NOTHING
+                    """, rows)
+                return True
+            except Exception as e:
+                logger.error(f"replace_bans error: {e}")
+                return False
+            finally:
+                conn.close()
+
+    def get_ban(self, uuid: str) -> Optional[Dict]:
+        rows = self.execute_query("SELECT uuid, username AS name FROM bans WHERE uuid = ?", (uuid,))
+        return rows[0] if rows else None
 
     def unban_player(self, uuid: str) -> bool:
         """Desbanea un jugador"""
@@ -352,8 +439,36 @@ class Database:
         return self.execute_update("DELETE FROM whitelist WHERE uuid = ?", (uuid,))
 
     def resolve_uuid(self, name: str) -> str:
-        """UUID real de Mojang con fallback offline uuid4 (V14, V20)"""
+        """UUID que usa Minecraft para este nombre (V14, V20, V34).
+        Offline: determinista local (sin llamar a Mojang). Online: Mojang, fallback uuid4."""
+        if not self.online_mode:
+            return offline_uuid(name)
         return self._fetch_mojang_uuid(name) or str(uuid_lib.uuid4())
+
+    def _rekey_offline(self) -> None:
+        """Al pasar a online-mode=false: corrige UUIDs guardados con Mojang/uuid4 para que
+        coincidan con los de Minecraft (players y whitelist). Omite filas que chocarían."""
+        with self._lock:
+            conn = self._connect()
+            if not conn:
+                return
+            try:
+                with conn:
+                    for table in ("players", "whitelist"):
+                        rows = conn.execute(f"SELECT id, uuid, username FROM {table}").fetchall()
+                        taken = {r["uuid"] for r in rows}
+                        for r in rows:
+                            new = offline_uuid(r["username"])
+                            if r["uuid"] == new or new in taken:
+                                continue
+                            conn.execute(f"UPDATE {table} SET uuid = ? WHERE id = ?", (new, r["id"]))
+                            taken.discard(r["uuid"])
+                            taken.add(new)
+                            logger.info(f"Offline rekey {table}: {r['username']} {r['uuid']} -> {new}")
+            except Exception as e:
+                logger.error(f"Offline rekey failed: {e}")
+            finally:
+                conn.close()
 
     # ==================== LOGS ====================
 
@@ -399,7 +514,8 @@ class Database:
     def get_bans(self) -> List[Dict]:
         """Obtiene lista de bans activos"""
         query = """
-            SELECT uuid, username AS name, reason, is_permanent, banned_at
+            SELECT uuid, username AS name, reason, is_permanent, banned_at,
+                   banned_by, expires_at
             FROM bans
             WHERE is_permanent = 1 OR expires_at > datetime('now')
             ORDER BY banned_at DESC

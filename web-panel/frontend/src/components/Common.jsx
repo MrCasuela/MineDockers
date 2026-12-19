@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { formatDistanceToNow } from 'date-fns'
 import { es } from 'date-fns/locale'
 
@@ -65,4 +66,42 @@ export function EmptyState({ message, icon: Icon }) {
       <p>{message}</p>
     </div>
   )
+}
+
+
+// Cuenta regresiva en segundos (bloqueo exponencial, V35)
+export function useCountdown() {
+  const [until, setUntil] = useState(0)
+  const [left, setLeft] = useState(0)
+  useEffect(() => {
+    if (!until) return
+    const tick = () => {
+      const s = Math.max(0, Math.ceil((until - Date.now()) / 1000))
+      setLeft(s)
+      if (s === 0) setUntil(0)
+    }
+    tick()
+    const id = setInterval(tick, 1000)
+    return () => clearInterval(id)
+  }, [until])
+  return [left, (seconds) => setUntil(Date.now() + seconds * 1000)]
+}
+
+export function formatWait(seconds) {
+  const m = Math.floor(seconds / 60)
+  const s = seconds % 60
+  return m > 0 ? `${m}:${String(s).padStart(2, '0')} min` : `${s} s`
+}
+
+// Mensaje de error de auth: texto + intentos restantes + espera (V35)
+export function authError(err, fallback = 'Error') {
+  const data = err?.response?.data || {}
+  const retryAfter = err?.response?.status === 429
+    ? Number(data.retry_after || err.response.headers?.['retry-after'] || 60)
+    : 0
+  let text = data.error || fallback
+  if (!retryAfter && typeof data.remaining === 'number' && data.remaining > 0) {
+    text += ` (quedan ${data.remaining} intento${data.remaining === 1 ? '' : 's'})`
+  }
+  return { text, retryAfter }
 }

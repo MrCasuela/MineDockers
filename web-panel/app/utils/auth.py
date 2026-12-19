@@ -15,22 +15,44 @@ import jwt
 
 logger = logging.getLogger(__name__)
 
-PBKDF2_ITERATIONS = 100_000
+# OWASP 2023: pbkdf2-sha256 >= 600k iteraciones (V35)
+PBKDF2_ITERATIONS = 600_000
+LEGACY_ITERATIONS = 100_000  # formato antiguo 'salt:hash' (V23)
+HASH_PREFIX = "pbkdf2_sha256"
 
 
-def hash_password(password: str) -> str:
-    """Hash pbkdf2-sha256 con salt aleatorio: 'salt:hash' (V23)"""
+def hash_password(password: str, iterations: int = PBKDF2_ITERATIONS) -> str:
+    """Hash pbkdf2-sha256 con salt aleatorio: 'pbkdf2_sha256$iter$salt$hash' (V35)"""
     salt = secrets.token_hex(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), PBKDF2_ITERATIONS)
-    return f"{salt}:{digest.hex()}"
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), iterations)
+    return f"{HASH_PREFIX}${iterations}${salt}${digest.hex()}"
+
+
+def _parse_hash(stored: str):
+    """(iteraciones, salt, digest) de formato nuevo o legacy 'salt:hash'"""
+    if stored.startswith(HASH_PREFIX + "$"):
+        _, iterations, salt, digest = stored.split("$", 3)
+        return int(iterations), salt, digest
+    salt, digest = stored.split(":", 1)
+    return LEGACY_ITERATIONS, salt, digest
 
 
 def verify_password(password: str, stored: str) -> bool:
-    """Verifica password contra 'salt:hash' pbkdf2 (V23)"""
+    """Verifica password contra hash pbkdf2 (nuevo o legacy) (V23, V35)"""
     try:
-        salt, digest = stored.split(":", 1)
-        candidate = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), PBKDF2_ITERATIONS)
+        iterations, salt, digest = _parse_hash(stored)
+        candidate = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), iterations)
         return hmac.compare_digest(candidate.hex(), digest)
+    except Exception:
+        return False
+
+
+def needs_rehash(stored: Optional[str]) -> bool:
+    """True si el hash usa menos iteraciones que las actuales (V35)"""
+    if not stored:
+        return False
+    try:
+        return _parse_hash(stored)[0] < PBKDF2_ITERATIONS
     except Exception:
         return False
 
@@ -72,8 +94,8 @@ class AuthManager:
             self.ttl = 43200
         self.enabled = enabled if enabled is not None else os.getenv("PANEL_ENABLE_AUTH", "true").lower() != "false"
 
-        # intentos fallidos por cliente: {ip: [timestamps]}
-        self._attempts: dict = {}
+        # Versión de tokens: subir invalida todas las sesiones (V37)
+        self.token_version: int = 0
         # password hash persistido en DB (settings) — override de env (V23)
         self._stored_hash: Optional[str] = None
 
@@ -84,6 +106,22 @@ class AuthManager:
     def set_password(self, new_password: str) -> None:
         """Rota password a hash pbkdf2 persistido (V23)"""
         self._stored_hash = hash_password(new_password)
+
+    @property
+    def stored_hash(self) -> Optional[str]:
+        return self._stored_hash
+
+    def load_token_version(self, value: Optional[str]) -> None:
+        """Carga versión de tokens persistida (settings) (V37)"""
+        try:
+            self.token_version = int(value or 0)
+        except ValueError:
+            self.token_version = 0
+
+    def bump_token_version(self) -> int:
+        """Invalida todos los tokens emitidos (V37)"""
+        self.token_version += 1
+        return self.token_version
 
     @property
     def configured(self) -> bool:
@@ -99,34 +137,26 @@ class AuthManager:
 
     def check_password(self, password: str) -> bool:
         """Hash persistido si existe (V23); si no, comparación timing-safe con env (V10)"""
+        if not isinstance(password, str) or not password:
+            return False
         if self._stored_hash:
             return verify_password(password, self._stored_hash)
         if not self.password:
             return False
         return hmac.compare_digest(password, self.password)
 
-    def is_locked(self, client: str) -> bool:
-        """Lockout: 5 fallos en 5 minutos por cliente (V10)"""
-        now = time.time()
-        recent = [t for t in self._attempts.get(client, []) if now - t < 300]
-        self._attempts[client] = recent
-        return len(recent) >= 5
-
-    def register_failure(self, client: str) -> None:
-        """Registra un intento fallido"""
-        self._attempts.setdefault(client, [])
-        self._attempts[client].append(time.time())
-
     def issue_token(self, username: str) -> str:
         """Emite token JWT firmado (V9)"""
         now = int(time.time())
-        payload = {"sub": username, "iat": now, "exp": now + self.ttl}
+        payload = {"sub": username, "iat": now, "exp": now + self.ttl, "ver": self.token_version}
         return jwt.encode(payload, self.secret, algorithm="HS256")
 
     def verify_token(self, token: str) -> Optional[str]:
         """Verifica token; devuelve subject o None (V9)"""
         try:
             payload = jwt.decode(token, self.secret, algorithms=["HS256"])
+            if payload.get("ver", 0) != self.token_version:
+                return None  # sesión cerrada por cambio de contraseña (V37)
             return payload.get("sub")
         except jwt.PyJWTError:
             return None

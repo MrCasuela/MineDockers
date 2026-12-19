@@ -19,6 +19,7 @@ export const useStore = create((set, get) => ({
   backups: [],
   logs: [],
   bans: [],
+  bansSource: null,
   loading: false,
   error: null,
 
@@ -37,6 +38,12 @@ export const useStore = create((set, get) => ({
       set({ error: error.response?.data?.error || 'Error de autenticación' })
       throw error
     }
+  },
+
+  // Token nuevo tras cambiar contraseña (las demás sesiones quedan revocadas, V37)
+  replaceToken: (token) => {
+    localStorage.setItem('panel_token', token)
+    set((state) => ({ auth: { ...state.auth, token } }))
   },
 
   logout: async () => {
@@ -139,23 +146,17 @@ export const useStore = create((set, get) => ({
     }
   },
 
+  // kick/ban/unban: propagan el error con el mensaje del backend (V32) para que
+  // el componente lo muestre en el modal; no se marca error global
   kickPlayer: async (uuid, reason) => {
-    try {
-      await api.kickPlayer(uuid, reason)
-      await get().fetchPlayers()
-    } catch (error) {
-      set({ error: 'Error expulsando jugador' })
-    }
+    await api.kickPlayer(uuid, reason)
+    await get().fetchPlayers()
   },
 
   banPlayer: async (uuid, reason) => {
-    try {
-      await api.banPlayer(uuid, reason)
-      await get().fetchPlayers()
-      await get().fetchBans()
-    } catch (error) {
-      set({ error: 'Error baneando jugador' })
-    }
+    await api.banPlayer(uuid, reason)
+    await get().fetchPlayers()
+    await get().fetchBans()
   },
 
   opPlayer: async (uuid) => {
@@ -195,10 +196,11 @@ export const useStore = create((set, get) => ({
     }
   },
 
-  restoreBackup: async (backupId) => {
+  restoreBackup: async (backupId, restart = false) => {
     try {
-      await api.restoreBackup(backupId)
+      const data = await api.restoreBackup(backupId, restart)
       await get().fetchBackups()
+      return data
     } catch (error) {
       set({ error: 'Error restaurando backup' })
       throw error  // propagar para que el componente muestre el mensaje específico
@@ -236,19 +238,16 @@ export const useStore = create((set, get) => ({
   // Bans
   fetchBans: async () => {
     try {
-      const data = await api.getBans()
-      set({ bans: data })
+      const { bans, source } = await api.getBans()
+      set({ bans, bansSource: source })
     } catch (error) {
       console.error('Error fetching bans:', error)
     }
   },
 
   unbanPlayer: async (uuid) => {
-    try {
-      await api.unbanPlayer(uuid)
-      await get().fetchBans()
-    } catch (error) {
-      set({ error: 'Error desban eando jugador' })
-    }
+    await api.unbanPlayer(uuid)
+    await get().fetchBans()
+    await get().fetchPlayers()
   },
 }))

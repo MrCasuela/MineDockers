@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, Link } from 'react-router-dom'
 import { useStore } from '../store/store'
 import { Server } from 'lucide-react'
+import { useCountdown, formatWait, authError } from '../components/Common'
 
 export default function Login() {
   const { login } = useStore()
@@ -10,17 +11,20 @@ export default function Login() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [wait, startWait] = useCountdown()
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    if (!username.trim() || !password) return
+    if (!username.trim() || !password || wait > 0) return
     setLoading(true)
     setError('')
     try {
       await login(username, password)
       navigate('/')
     } catch (err) {
-      setError(err.response?.data?.error || 'Credenciales inválidas')
+      const { text, retryAfter } = authError(err, 'Credenciales inválidas')
+      if (retryAfter) startWait(retryAfter)
+      setError(text)
     } finally {
       setLoading(false)
     }
@@ -63,17 +67,21 @@ export default function Login() {
 
           {error && (
             <div className="bg-red-600/10 border border-red-600/30 text-red-400 text-sm rounded-lg px-4 py-3">
-              {error}
+              {wait > 0 ? `Demasiados intentos fallidos. Podrás reintentar en ${formatWait(wait)}.` : error}
             </div>
           )}
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || wait > 0}
             className="w-full btn-primary disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            {loading ? 'Iniciando sesión...' : 'Iniciar sesión'}
+            {loading ? 'Iniciando sesión...' : wait > 0 ? `Espera ${formatWait(wait)}` : 'Iniciar sesión'}
           </button>
+
+          <p className="text-center text-sm">
+            <Link to="/recuperar" className="text-blue-400 hover:underline">¿Olvidaste tu contraseña?</Link>
+          </p>
         </form>
       </div>
     </div>

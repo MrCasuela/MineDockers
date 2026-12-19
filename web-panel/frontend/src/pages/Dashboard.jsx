@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useStore } from '../store/store'
 import { StatCard, LoadingSpinner, Button } from '../components/Common'
+import PublicAccess from '../components/PublicAccess'
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts'
 import { Power, RotateCw, Activity, Users, Database, Clock, Play } from 'lucide-react'
 
@@ -119,6 +120,9 @@ export default function Dashboard() {
           </div>
         </div>
       </div>
+
+      {/* Acceso público Duck DNS (V31) */}
+      <PublicAccess />
 
       {/* Stats Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
